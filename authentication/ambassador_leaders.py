@@ -166,6 +166,10 @@ TEST_LEADERS = {
 }
 
 
+# Get a copy of every message a leader sends from the hub: Chubi and Lioness.
+COPY_TO_IDS = (732, 3191)
+
+
 def is_staff_viewer(user):
     return getattr(user, "pk", None) in TEST_LEADERS
 
@@ -436,6 +440,9 @@ def leader_message(request):
                         status=status.HTTP_429_TOO_MANY_REQUESTS)
     cache.set(key, sent_today + 1, 60 * 60 * 26)
 
+    copy_to = [request.user.email] + [
+        e for e in CustomUser.objects.filter(id__in=COPY_TO_IDS, is_active=True).values_list("email", flat=True)
+        if e.lower() != request.user.email.lower()]
     leader = _name(request.user)
     label = ROLES[role]["label"]
     team_line = ("MyFund Ambassador Programme" if is_staff_viewer(request.user)
@@ -447,7 +454,7 @@ def leader_message(request):
                 + html.escape(message).replace("\n", "<br>")
                 + f"<br><br>{html.escape(leader)}<br>{html.escape(team_line)}")
         emails = [u.email for u in recipients]
-        copy = (f"Copy of your email to {len(recipients)} ambassador(s): "
+        copy = (f"{html.escape(leader)} ({html.escape(team_line)}) emailed {len(recipients)} ambassador(s): "
                 + html.escape(", ".join(_name(u) for u in recipients))
                 + f"<br><br><b>Subject:</b> {html.escape(subject)}<br><br>"
                 + html.escape(message).replace("\n", "<br>"))
@@ -457,7 +464,7 @@ def leader_message(request):
                 send_generic_email(subject=subject, message=body, recipient_list=emails,
                                    from_email="MyFund Ambassadors <info@myfundmobile.com>",
                                    force_queue=len(emails) > 5)
-                send_generic_email(subject=f"Sent: {subject}", message=copy, recipient_list=[request.user.email],
+                send_generic_email(subject=f"Sent: {subject}", message=copy, recipient_list=copy_to,
                                    from_email="MyFund Ambassadors <info@myfundmobile.com>")
             except Exception:
                 logger.exception("Leader email failed")
@@ -475,9 +482,10 @@ def leader_message(request):
             try:
                 send_generic_email(
                     subject=f"Sent: push to {len(recipients)} ambassador(s)",
-                    message=(f"Copy of your push to: {html.escape(', '.join(_name(u) for u in recipients))}"
+                    message=(f"{html.escape(leader)} ({html.escape(team_line)}) sent a push to: "
+                             f"{html.escape(', '.join(_name(u) for u in recipients))}"
                              f"<br><br>{html.escape(message)}"),
-                    recipient_list=[request.user.email], from_email="MyFund Ambassadors <info@myfundmobile.com>")
+                    recipient_list=copy_to, from_email="MyFund Ambassadors <info@myfundmobile.com>")
             except Exception:
                 logger.exception("Leader push copy email failed")
 

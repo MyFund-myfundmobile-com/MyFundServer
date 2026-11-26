@@ -111,7 +111,7 @@ class AmbassadorLeaderMessageTest(TestCase):
         self.assertEqual(r.status_code, 200, r.data)
         self.assertEqual(email.call_args_list[-2].kwargs["recipient_list"], ["mem@x.com"])
         self.assertIn("Line1<br>Line2", email.call_args_list[-2].kwargs["message"])
-        self.assertEqual(email.call_args_list[-1].kwargs["recipient_list"], ["lead@x.com"])  # sender's copy
+        self.assertEqual(email.call_args_list[-1].kwargs["recipient_list"][0], "lead@x.com")  # sender's copy
 
     def test_secretary_emails_but_cannot_push(self, push, email):
         self.assertEqual(self.send(self.sec, channel="push", user_ids=[self.member.id], message="x").status_code, 403)
