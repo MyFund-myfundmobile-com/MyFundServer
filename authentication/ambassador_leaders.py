@@ -166,9 +166,9 @@ TEST_LEADERS = {
 }
 
 
-# Get a copy of every message a leader sends from the hub: Tolulope,
+# Get a copy of every message a leader sends from the hub: Tolulope (CEO address),
 # Chubi and Lioness.
-COPY_TO_IDS = (51, 732, 3191)
+COPY_TO_IDS = (2410, 732, 3191)
 
 
 def is_staff_viewer(user):
