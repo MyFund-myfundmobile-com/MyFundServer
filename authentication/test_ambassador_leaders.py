@@ -1,0 +1,158 @@
+from datetime import date
+from unittest.mock import patch
+
+from django.test import TestCase
+from rest_framework.test import APIClient
+
+from . import ambassador_leaders
+from .models import AmbassadorAttendanceSubmission, AmbassadorCohort, CustomUser
+
+
+@patch("authentication.views.send_transactional_email")
+@patch("authentication.utils.send_push_notification")
+class AmbassadorLeaderHubTest(TestCase):
+    """Cohort leaders get a Leader Hub scoped to their own cohort."""
+
+    def setUp(self):
+        self.c3 = AmbassadorCohort.objects.create(cohort_number=3, start_date=date(2026, 4, 1), status="ended")
+        self.c4 = AmbassadorCohort.objects.create(cohort_number=4, start_date=date(2026, 10, 1), status="active")
+        n = iter(range(100))
+
+        def user(email, cohort=None, referral=None):
+            u = CustomUser.objects.create_user(
+                email=email, password="x", first_name=email.split("@")[0].upper(), last_name="test",
+                phone_number=f"0803900{next(n):04d}", is_ambassador=bool(cohort), referral=referral)
+            u.ambassador_cohort = cohort
+            u.save()
+            return u
+
+        self.lead = user("lead@example.com", self.c4)
+        self.member = user("member@example.com", self.c4)
+        self.other = user("other@example.com", self.c3)
+        self.plain = user("plain@example.com")
+        user("friend@example.com", referral=self.member)
+        AmbassadorAttendanceSubmission.objects.create(
+            user=self.lead, email=self.lead.email, takeaway="t", recommendation="r",
+            month=date.today().strftime("%Y-%m"), week_key="2026-11-21")
+        patcher = patch.dict(ambassador_leaders.LEADERS, {4: {self.lead.id: "secretary"}})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def get(self, user, url="/api/ambassador/leader/"):
+        client = APIClient()
+        client.force_authenticate(user)
+        return client.get(url)
+
+    def test_leader_sees_own_cohort_only(self, *_):
+        res = self.get(self.lead)
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data["role"], "secretary")
+        self.assertEqual(res.data["cohort"]["members"], 2)
+        names = {a["name"] for a in res.data["ambassadors"]}
+        self.assertEqual(names, {"Lead Test", "Member Test"})
+        self.assertEqual(res.data["this_month"]["signups"], 1)
+        self.assertEqual(res.data["last_meeting"]["names"], ["Lead Test"])
+        self.assertEqual(res.data["team"][0]["is_you"], True)
+        # Contacts yes (Secretary), money never.
+        self.assertIn("email", res.data["ambassadors"][0])
+        self.assertFalse({"balance", "savings", "wallet"} & set(res.data["ambassadors"][0]))
+
+    def test_non_leaders_are_refused(self, *_):
+        for u in (self.member, self.other, self.plain):
+            self.assertEqual(self.get(u).status_code, 403)
+
+    def test_profile_flags_leaders_only(self, *_):
+        self.assertEqual(self.get(self.lead, "/api/get-user-profile/").data["ambassador_leader"]["role"], "secretary")
+        self.assertIsNone(self.get(self.member, "/api/get-user-profile/").data["ambassador_leader"])
+
+    def test_leader_who_leaves_the_programme_loses_access(self, *_):
+        self.lead.is_ambassador = False
+        self.lead.save()
+        self.assertEqual(self.get(self.lead).status_code, 403)
+
+
+@patch("authentication.ambassador_application_views._run_in_background", lambda fn: fn())
+@patch("authentication.utils.send_generic_email")
+@patch("authentication.utils.send_push_notification")
+class AmbassadorLeaderMessageTest(TestCase):
+    """Lead/Co-Lead/Secretary email their own cohort; only the Lead pushes."""
+
+    def setUp(self):
+        from django.core.cache import cache
+        cache.clear()
+        c3 = AmbassadorCohort.objects.create(cohort_number=3, start_date=date(2026, 4, 1), status="ended")
+        c4 = AmbassadorCohort.objects.create(cohort_number=4, start_date=date(2026, 10, 1), status="active")
+        n = iter(range(100))
+
+        def amb(email, cohort):
+            u = CustomUser.objects.create_user(email=email, password="x", first_name=email[:4], last_name="T",
+                                               phone_number=f"0803900{next(n):04d}", is_ambassador=True)
+            u.ambassador_cohort = cohort
+            u.save()
+            return u
+
+        self.lead, self.sec, self.growth = amb("lead@x.com", c4), amb("sec@x.com", c4), amb("grow@x.com", c4)
+        self.member, self.outsider = amb("mem@x.com", c4), amb("out@x.com", c3)
+        patcher = patch.dict(ambassador_leaders.LEADERS, {4: {self.lead.id: "lead", self.sec.id: "secretary",
+                                                              self.growth.id: "growth_lead"}})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def send(self, user, **body):
+        client = APIClient()
+        client.force_authenticate(user)
+        return client.post("/api/ambassador/leader/message/", body, format="json")
+
+    def test_lead_can_push_and_email_own_cohort(self, push, email):
+        r = self.send(self.lead, channel="push", user_ids=[self.member.id], message="Meeting at 7")
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertEqual(push.call_args.kwargs["user"], self.member)
+        r = self.send(self.lead, channel="email", user_ids=[self.member.id], subject="Hi", message="Line1\nLine2")
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertEqual(email.call_args_list[-2].kwargs["recipient_list"], ["mem@x.com"])
+        self.assertIn("Line1<br>Line2", email.call_args_list[-2].kwargs["message"])
+        self.assertEqual(email.call_args_list[-1].kwargs["recipient_list"], ["lead@x.com"])  # sender's copy
+
+    def test_secretary_emails_but_cannot_push(self, push, email):
+        self.assertEqual(self.send(self.sec, channel="push", user_ids=[self.member.id], message="x").status_code, 403)
+        self.assertEqual(self.send(self.sec, channel="email", user_ids=[self.member.id], subject="s",
+                                   message="x").status_code, 200)
+
+    def test_other_roles_and_members_cannot_message(self, push, email):
+        for u in (self.growth, self.member):
+            self.assertEqual(self.send(u, channel="email", user_ids=[self.lead.id], subject="s",
+                                       message="x").status_code, 403)
+        push.assert_not_called()
+        email.assert_not_called()
+
+    def test_cannot_message_outside_own_cohort(self, push, email):
+        r = self.send(self.lead, channel="email", user_ids=[self.member.id, self.outsider.id], subject="s", message="x")
+        self.assertEqual(r.status_code, 403)
+        email.assert_not_called()
+
+    def test_contacts_only_for_contact_roles(self, push, email):
+        client = APIClient()
+        client.force_authenticate(self.sec)
+        row = client.get("/api/ambassador/leader/").data["ambassadors"][0]
+        self.assertIn("email", row)
+        client.force_authenticate(self.growth)
+        row = client.get("/api/ambassador/leader/").data["ambassadors"][0]
+        self.assertNotIn("email", row)
+        self.assertNotIn("phone", row)
+
+    def test_daily_limit(self, push, email):
+        for _ in range(ambassador_leaders.DAILY_MESSAGE_LIMIT):
+            self.send(self.lead, channel="push", user_ids=[self.member.id], message="x")
+        self.assertEqual(self.send(self.lead, channel="push", user_ids=[self.member.id], message="x").status_code, 429)
+
+
+class ActivityStatusTest(TestCase):
+    def test_rule(self):
+        from .ambassador_leaders import activity_status as st
+        row = lambda s, c=0, d=0: {"signups": s, "confirmed": c, "first_deposits": d}
+        self.assertEqual(st(row(4), False), "active")
+        self.assertEqual(st(row(0, 1, 1), False), "active")
+        self.assertEqual(st(row(2), True), "active")
+        self.assertEqual(st(row(2), False), "nudge")
+        self.assertEqual(st(row(0), True), "nudge")
+        self.assertEqual(st(row(0), False), "dormant")

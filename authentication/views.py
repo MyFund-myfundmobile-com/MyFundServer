@@ -2462,6 +2462,9 @@ def get_user_profile(request):
         profile_data["staff_team"] = (
             {"department": employee.department, "is_staff": user.is_staff} if employee else None
         )
+        # Cohort leaders (Lead, Co-Lead, ...) - shows their Leader Hub entry.
+        from .ambassador_leaders import profile_payload
+        profile_data["ambassador_leader"] = profile_payload(user)
         return Response(profile_data, status=status.HTTP_200_OK)
 
     except Exception as e:
