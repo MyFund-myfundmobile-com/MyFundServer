@@ -370,12 +370,14 @@ def build_hub(user, number, role):
         "ambassadors": rows,
         "batch_counts": {b: sum(1 for r in rows if r["batch"] == b) for b in ("A", "B")},
         "upcoming_birthdays": upcoming_birthdays(members, today),
-        "birthdays_known": sum(1 for m in members if next_birthday(m.date_of_birth, today)),
+        "birthdays_known": sum(1 for m in members if next_birthday(m.date_of_birth, today)
+                               and not (is_staff_viewer(m) or m.is_staff or m.is_superuser)),
+        "birthday_members": sum(1 for m in members if not (is_staff_viewer(m) or m.is_staff or m.is_superuser)),
     }
 
 
 UNSET_BIRTHDAY = (1900, 1, 1)
-BIRTHDAY_WINDOW_DAYS = 60
+BIRTHDAY_WINDOW_DAYS = 366  # the app shows the next 3, with "see more" for the rest
 
 
 def next_birthday(dob, today):
@@ -395,15 +397,19 @@ def next_birthday(dob, today):
 
 def upcoming_birthdays(members, today, window=BIRTHDAY_WINDOW_DAYS):
     """Members whose birthday is today or in the next `window` days, soonest
-    first. Day and month only, never the year or age."""
+    first. Day and month only, never the year or age. Staff/admin accounts
+    sitting in the cohort (e.g. the Christine test account) are left out."""
     out = []
     for m in members:
+        if is_staff_viewer(m) or m.is_staff or m.is_superuser:
+            continue
         day = next_birthday(m.date_of_birth, today)
         if day is None:
             continue
         days = (day - today).days
         if days <= window:
-            out.append({"id": m.id, "name": _name(m), "date": day.strftime("%-d %b"),
+            out.append({"id": m.id, "name": _name(m), "photo": _resolve_profile_picture_url(m.profile_picture),
+                        "date": day.strftime("%-d %b"),
                         "weekday": day.strftime("%A"), "days_until": days, "is_today": days == 0})
     out.sort(key=lambda b: (b["days_until"], b["name"]))
     return out

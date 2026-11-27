@@ -89,6 +89,13 @@ class AmbassadorLeaderHubTest(TestCase):
         [b] = res.data["upcoming_birthdays"]
         self.assertEqual((b["name"], b["days_until"]), ("Member Test", 5))
         self.assertNotIn("1998", str(b))
+        self.assertIn("photo", b)
+        # Staff/admin accounts in the cohort are left out of birthdays.
+        self.member.is_staff = True
+        self.member.save()
+        res = self.get(self.lead)
+        self.assertEqual(res.data["upcoming_birthdays"], [])
+        self.assertEqual(res.data["birthday_members"], 1)
 
     def test_next_birthday_handles_leap_day_and_wraparound(self, *_):
         nb = ambassador_leaders.next_birthday
