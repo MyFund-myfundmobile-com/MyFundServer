@@ -264,6 +264,11 @@ class CustomUser(AbstractBaseUser, PermissionsMixin):
         blank=True,
         related_name="members",
     )
+    # Intake within a cohort ("A" or "B"); blank = not set (treated as A).
+    # Shown as a small "B" label on the Leader Hub.
+    ambassador_batch = models.CharField(
+        max_length=1, blank=True, default="", choices=[("A", "Batch A"), ("B", "Batch B")]
+    )
 
     objects = CustomUserManager()
 

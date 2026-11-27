@@ -306,6 +306,9 @@ def build_hub(user, number, role):
             "streak_months": savings[m.id]["streak_months"],
             "months_without_saving": savings[m.id]["months_without_saving"],
             "saved_this_month": m.id in saved_now,
+            "batch": m.ambassador_batch or "A",
+            "birthday": (next_birthday(m.date_of_birth, today).strftime("%-d %b")
+                         if next_birthday(m.date_of_birth, today) else None),
         })
     rows.sort(key=lambda r: Decimal(r["points_total"]), reverse=True)
     for i, r in enumerate(rows, 1):
@@ -365,7 +368,45 @@ def build_hub(user, number, role):
         "inactive_ids": [r["id"] for r in inactive_rows],
         "team": team,
         "ambassadors": rows,
+        "batch_counts": {b: sum(1 for r in rows if r["batch"] == b) for b in ("A", "B")},
+        "upcoming_birthdays": upcoming_birthdays(members, today),
+        "birthdays_known": sum(1 for m in members if next_birthday(m.date_of_birth, today)),
     }
+
+
+UNSET_BIRTHDAY = (1900, 1, 1)
+BIRTHDAY_WINDOW_DAYS = 60
+
+
+def next_birthday(dob, today):
+    """This year's or next year's birthday for a date of birth, or None when
+    unset (the 1 Jan 1900 default). 29 Feb falls on 28 Feb in other years."""
+    if not dob or (dob.year, dob.month, dob.day) == UNSET_BIRTHDAY:
+        return None
+    for year in (today.year, today.year + 1):
+        try:
+            day = dob.replace(year=year)
+        except ValueError:
+            day = dob.replace(year=year, day=28)
+        if day >= today:
+            return day
+    return None
+
+
+def upcoming_birthdays(members, today, window=BIRTHDAY_WINDOW_DAYS):
+    """Members whose birthday is today or in the next `window` days, soonest
+    first. Day and month only, never the year or age."""
+    out = []
+    for m in members:
+        day = next_birthday(m.date_of_birth, today)
+        if day is None:
+            continue
+        days = (day - today).days
+        if days <= window:
+            out.append({"id": m.id, "name": _name(m), "date": day.strftime("%-d %b"),
+                        "weekday": day.strftime("%A"), "days_until": days, "is_today": days == 0})
+    out.sort(key=lambda b: (b["days_until"], b["name"]))
+    return out
 
 
 @api_view(["GET"])

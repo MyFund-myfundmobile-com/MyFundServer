@@ -70,6 +70,32 @@ class AmbassadorLeaderHubTest(TestCase):
         self.lead.save()
         self.assertEqual(self.get(self.lead).status_code, 403)
 
+    def test_batch_label_and_upcoming_birthdays(self, *_):
+        from datetime import timedelta
+        from django.utils import timezone
+        today = timezone.localdate()
+        soon = today + timedelta(days=5)
+        self.member.ambassador_batch = "B"
+        self.member.date_of_birth = soon.replace(year=1998)
+        self.member.save()
+        res = self.get(self.lead)
+        rows = {a["name"]: a for a in res.data["ambassadors"]}
+        self.assertEqual(rows["Member Test"]["batch"], "B")
+        self.assertEqual(rows["Lead Test"]["batch"], "A")
+        self.assertEqual(res.data["batch_counts"], {"A": 1, "B": 1})
+        # Lead has the unset 1900 default: no birthday shown.
+        self.assertIsNone(rows["Lead Test"]["birthday"])
+        self.assertEqual(res.data["birthdays_known"], 1)
+        [b] = res.data["upcoming_birthdays"]
+        self.assertEqual((b["name"], b["days_until"]), ("Member Test", 5))
+        self.assertNotIn("1998", str(b))
+
+    def test_next_birthday_handles_leap_day_and_wraparound(self, *_):
+        nb = ambassador_leaders.next_birthday
+        self.assertEqual(nb(date(2000, 2, 29), date(2026, 3, 1)), date(2027, 2, 28))
+        self.assertEqual(nb(date(1990, 1, 2), date(2026, 12, 30)), date(2027, 1, 2))
+        self.assertIsNone(nb(date(1900, 1, 1), date(2026, 12, 30)))
+
 
 @patch("authentication.ambassador_application_views._run_in_background", lambda fn: fn())
 @patch("authentication.utils.send_generic_email")
