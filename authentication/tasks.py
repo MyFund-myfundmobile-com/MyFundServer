@@ -2354,7 +2354,18 @@ def autosubmit_missing_ambassador_reports_task():
     """
     Runs after month rollover and auto-submits missing ambassador reports
     using prefilled metrics only.
+
+    Beat fires this at 00:05 Lagos time on the 29th-31st and the 1st (the
+    day_of_month range has to cover every month length), but only the 1st
+    is the real rollover. The earlier runs used to back-fill the month
+    before last, so anyone who became an ambassador after that month's
+    rollover got a 0-point report and email for a month they weren't in
+    (Taiwo Ayomide, Nov 29 2026). Skip unless it's the 1st in Lagos.
     """
+    from django.utils import timezone
+
+    if timezone.localtime(timezone.now()).day != 1:
+        return {"skipped": "not the 1st (Africa/Lagos)"}
     result = autosubmit_missing_ambassador_reports_for_previous_month()
     logger.info(f"Ambassador autosubmit result: {result}")
     return result
