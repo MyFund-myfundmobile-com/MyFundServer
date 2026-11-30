@@ -48,6 +48,9 @@ PENDING_REUSE_DAYS = 7
 BANKS_CACHE_KEY = "paystack_direct_debit_banks"
 # References of mandates set up through Paystack Checkout (bank channel).
 CHECKOUT_PREFIX = "MFDDC-"
+# One-tap QuickSaves debited from a linked bank.
+QUICKSAVE_PREFIX = "MFDDQ-"
+QUICKSAVE_COOLDOWN_SECONDS = 60  # a double tap mustn't debit twice
 
 
 def _headers():
@@ -291,7 +294,8 @@ def mark_mandate_active(mandate, authorization_code=""):
     send_push_notification(
         user=user,
         title="Bank account linked ✅",
-        message=f"Your {mandate.label} is now ready for AutoSave - no card needed.",
+        message=(f"Your {mandate.label} is linked. Next time, QuickSave from it with one tap "
+                 f"- or set up AutoSave. No card needed."),
         data={"type": "AutoSave", "status": "mandate_active"},
         notif_type="SYSTEM",
     )
@@ -552,57 +556,182 @@ def direct_debit_autosave(request):
     # channel and the recurring filter. The customer pays a first N100
     # (credited to savings, like the card check) and approves the debit
     # mandate with their bank in the same step.
+    try:
+        mandate, url = _start_bank_checkout(
+            user, VERIFICATION_AMOUNT, "direct_debit_setup",
+            {"autosave_amount": amount, "autosave_frequency": frequency})
+    except ValueError as exc:
+        return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+    # The customer picks the bank and account on Checkout; Paystack's
+    # webhooks fill them in (see _take_account_details).
+    if account:
+        mandate.bank_account = account
+        mandate.bank_name, mandate.bank_code = account.bank_name, account.bank_code or ""
+        mandate.account_number, mandate.account_name = account.account_number, account.account_name
+    mandate.pending_amount, mandate.pending_frequency = amount, frequency
+    mandate.save()
+    return Response({"status": "pending", "mandate": _mandate_json(mandate),
+                     "authorization_url": url,
+                     # Older app builds open redirect_url.
+                     "redirect_url": url},
+                    status=status.HTTP_201_CREATED)
+
+
+# --------------------------------------------------------------------------
+# One-tap QuickSave from a linked bank
+# --------------------------------------------------------------------------
+def _quicksave_json(tx):
+    return {"reference": tx.transaction_id, "amount": int(tx.amount), "status": tx.status}
+
+
+def _start_bank_checkout(user, amount, purpose, extra_metadata=None, description="QuickSave (Bank setup)"):
+    """Paystack Checkout with the bank channel and the recurring filter: the
+    customer pays `amount` (credited to savings) and approves a debit mandate
+    in the same step. Returns (mandate, authorization_url) or raises
+    ValueError with a message safe to show."""
     from .models import Transaction
 
     reference = f"{CHECKOUT_PREFIX}{uuid.uuid4().hex[:16]}"
     payload = {
-        "email": user.email,
-        "amount": VERIFICATION_AMOUNT * 100,
-        "currency": "NGN",
-        "reference": reference,
-        "channels": ["bank"],
-        "metadata": {
-            "custom_filters": {"recurring": True},
-            "purpose": "direct_debit_setup",
-            "autosave_amount": amount,
-            "autosave_frequency": frequency,
-        },
+        "email": user.email, "amount": int(amount) * 100, "currency": "NGN",
+        "reference": reference, "channels": ["bank"],
+        "metadata": {"custom_filters": {"recurring": True}, "purpose": purpose,
+                     **(extra_metadata or {})},
     }
     try:
-        res = requests.post(f"{PAYSTACK}/transaction/initialize",
-                            json=payload, headers=_headers(), timeout=30)
+        res = requests.post(f"{PAYSTACK}/transaction/initialize", json=payload,
+                            headers=_headers(), timeout=30)
         body = res.json() if res.content else {}
     except (requests.RequestException, ValueError) as exc:
-        logger.error("Direct Debit checkout init failed for %s: %s", user.email, exc)
+        logger.error("Bank checkout init failed for %s: %s", user.email, exc)
+        raise ValueError("Our payment provider didn't respond. Please try again shortly.")
+    data = body.get("data") or {}
+    if not res.ok or not body.get("status") or not data.get("authorization_url"):
+        logger.warning("Bank checkout init refused for %s: %s", user.email, body)
+        raise ValueError(body.get("message") or "Couldn't link your bank account.")
+    Transaction.objects.create(
+        user=user, amount=amount, transaction_type="credit", status="pending",
+        credited_to="SAVINGS", description=description,
+        transaction_id=reference, source_channel="direct_debit",
+    )
+    mandate = BankMandate.objects.create(user=user, reference=reference,
+                                         checkout_url=data["authorization_url"])
+    return mandate, data["authorization_url"]
+
+
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def direct_debit_quicksave(request):
+    """QuickSave from the user's own bank.
+
+    Linked bank (active mandate): debits it now - one tap, no transfer, no
+    card. The money arrives with Paystack's charge.success (usually within
+    minutes); the app follows it with GET .../quicksave/<reference>/.
+    No linked bank yet: opens Paystack Checkout (bank) for this amount - the
+    first save and the bank link happen together, and every QuickSave after
+    that is one tap."""
+    from .models import Transaction
+
+    user = request.user
+    if not is_enabled_for(user):
+        return Response({"error": "Saving straight from your bank isn't available yet."},
+                        status=status.HTTP_403_FORBIDDEN)
+    try:
+        amount = int(float(str(request.data.get("amount", "")).replace(",", "")))
+    except (ValueError, OverflowError):
+        return Response({"error": "Enter a valid amount."}, status=status.HTTP_400_BAD_REQUEST)
+    minimum = max(MIN_AMOUNT, getattr(settings, "MIN_DEPOSIT_AMOUNT", 0))
+    if amount < minimum:
+        return Response({"error": f"Minimum QuickSave amount is ₦{minimum:,}."},
+                        status=status.HTTP_400_BAD_REQUEST)
+
+    active = BankMandate.objects.filter(user=user, status="active").exclude(authorization_code="")
+    if request.data.get("mandate_id"):
+        active = active.filter(id=request.data.get("mandate_id"))
+    mandate = active.order_by("-activated_at").first()
+
+    if not mandate:
+        if request.data.get("mandate_id"):
+            return Response({"error": "That bank link isn't active any more. Link your bank again."},
+                            status=status.HTTP_404_NOT_FOUND)
+        # Abandoned checkouts can't be reused (single-use references).
+        BankMandate.objects.filter(user=user, status="pending", authorization_code="") \
+            .update(status="inactive", updated_at=timezone.now())
+        try:
+            m, url = _start_bank_checkout(user, amount, "direct_debit_quicksave_setup")
+        except ValueError as exc:
+            return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({"status": "link_bank", "authorization_url": url,
+                         "mandate": _mandate_json(m)}, status=status.HTTP_201_CREATED)
+
+    from django.db import transaction as db_transaction
+
+    from .models import CustomUser
+
+    # Lock the user row so two taps at once can't both pass the cooldown.
+    with db_transaction.atomic():
+        CustomUser.objects.select_for_update().filter(pk=user.pk).first()
+        recent = timezone.now() - timezone.timedelta(seconds=QUICKSAVE_COOLDOWN_SECONDS)
+        if Transaction.objects.filter(user=user, status="pending", date__gte=recent,
+                                      transaction_id__startswith=QUICKSAVE_PREFIX).exists():
+            return Response({"error": "Your last QuickSave from your bank is still processing. "
+                                      "Give it a minute."}, status=status.HTTP_429_TOO_MANY_REQUESTS)
+        reference = f"{QUICKSAVE_PREFIX}{uuid.uuid4().hex[:16]}"
+        tx = Transaction.objects.create(
+            user=user, amount=amount, transaction_type="credit", status="pending",
+            credited_to="SAVINGS", description="QuickSave (Bank)",
+            transaction_id=reference, source_channel="direct_debit",
+        )
+    try:
+        res = requests.post(f"{PAYSTACK}/transaction/charge_authorization", json={
+            "authorization_code": mandate.authorization_code, "email": user.email,
+            "amount": amount * 100, "currency": "NGN", "reference": reference,
+            "metadata": {"purpose": "direct_debit_quicksave", "mandate_id": mandate.id},
+        }, headers=_headers(), timeout=30)
+        body = res.json() if res.content else {}
+    except (requests.RequestException, ValueError) as exc:
+        logger.error("Bank QuickSave %s didn't reach Paystack: %s", reference, exc)
+        tx.status = "failed"
+        tx.save(update_fields=["status"])
         return Response({"error": "Our payment provider didn't respond. Please try again shortly."},
                         status=status.HTTP_502_BAD_GATEWAY)
     data = body.get("data") or {}
-    if not res.ok or not body.get("status") or not data.get("authorization_url"):
-        logger.warning("Direct Debit checkout init refused for %s: %s", user.email, body)
-        return Response({"error": body.get("message") or "Couldn't link this bank account."},
+    if not res.ok or not body.get("status") or data.get("status") in ("failed", "reversed"):
+        tx.status = "failed"
+        tx.save(update_fields=["status"])
+        reason = data.get("gateway_response") or body.get("message") or ""
+        logger.warning("Bank QuickSave %s refused: %s", reference, body)
+        return Response({"error": f"Your bank declined this debit{': ' + reason if reason else ''}. "
+                                  "Check your balance and try again."},
                         status=status.HTTP_400_BAD_REQUEST)
+    # Credited by the charge.success webhook (views.paystack_webhook_processing).
+    tx.refresh_from_db()
+    return Response({"status": "processing" if tx.status == "pending" else tx.status,
+                     "quicksave": _quicksave_json(tx), "bank": mandate.label})
 
-    Transaction.objects.create(
-        user=user, amount=VERIFICATION_AMOUNT, transaction_type="credit", status="pending",
-        credited_to="SAVINGS", description="QuickSave (Bank setup)",
-        transaction_id=reference, source_channel="direct_debit",
-    )
-    # The customer picks the bank and account on Checkout; Paystack's
-    # webhooks fill them in (see _take_account_details).
-    mandate = BankMandate.objects.create(
-        user=user, bank_account=account,
-        bank_name=account.bank_name if account else "",
-        bank_code=(account.bank_code or "") if account else "",
-        account_number=account.account_number if account else "",
-        account_name=account.account_name if account else "",
-        reference=reference, checkout_url=data["authorization_url"],
-        pending_amount=amount, pending_frequency=frequency,
-    )
-    return Response({"status": "pending", "mandate": _mandate_json(mandate),
-                     "authorization_url": data["authorization_url"],
-                     # Older app builds open redirect_url.
-                     "redirect_url": data["authorization_url"]},
-                    status=status.HTTP_201_CREATED)
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def direct_debit_quicksave_status(request, reference):
+    """For the app to follow a bank QuickSave until it lands; asks Paystack
+    in case a webhook is late or the debit failed."""
+    from .models import Transaction
+
+    tx = Transaction.objects.filter(user=request.user, transaction_id=reference,
+                                    source_channel="direct_debit").first()
+    if not tx:
+        return Response({"error": "Not found."}, status=status.HTTP_404_NOT_FOUND)
+    if tx.status == "pending":
+        try:
+            res = requests.get(f"{PAYSTACK}/transaction/verify/{reference}",
+                               headers=_headers(), timeout=15)
+            state = ((res.json() or {}).get("data") or {}).get("status") if res.ok else None
+        except (requests.RequestException, ValueError):
+            state = None
+        if state in ("failed", "reversed", "abandoned"):
+            Transaction.objects.filter(pk=tx.pk, status="pending").update(status="failed")
+            tx.refresh_from_db()
+    return Response(_quicksave_json(tx))
 
 
 @api_view(["GET"])

@@ -9659,8 +9659,10 @@ def paystack_webhook_processing(event, ip_address, ip_is_paystack, header_data):
                 # --------------------------------------------------
                 # (Not the N100 that sets up bank-account AutoSave through
                 # Checkout - "MFDDC-" - which is credited below.)
+                # Nor our own bank debits ("MFDDQ-" one-tap QuickSaves), which
+                # Paystack may also label as a bank channel.
                 if payment_channel in ["dedicated_nuban", "bank_transfer", "bank"] \
-                        and not str(reference or "").startswith("MFDDC-"):
+                        and not str(reference or "").startswith(("MFDDC-", "MFDDQ-")):
                     process_dva_credit_from_paystack_event(event)
                     return
 
@@ -9695,7 +9697,8 @@ def paystack_webhook_processing(event, ip_address, ip_is_paystack, header_data):
                 # Bank-account AutoSave set up through Checkout (bank channel):
                 # the first N100 - see direct_debit.direct_debit_autosave.
                 is_bank_setup = str(reference or "").startswith("MFDDC-")
-                is_direct_debit = payment_channel == "direct_debit" or is_bank_setup
+                is_direct_debit = (payment_channel == "direct_debit" or is_bank_setup
+                                   or str(reference or "").startswith("MFDDQ-"))
                 if is_bank_setup:
                     from .direct_debit import note_setup_charge
                     note_setup_charge(reference, authorization)
@@ -10014,6 +10017,11 @@ def paystack_webhook_processing(event, ip_address, ip_is_paystack, header_data):
                         transaction.description = "QuickSave (Bank setup)"
                         transaction.paystack_auth_code = paystack_auth_code
                         transaction.source_channel = "direct_debit"
+                    elif is_direct_debit and str(reference).startswith("MFDDQ-"):
+                        # One-tap QuickSave from a linked bank (direct_debit.direct_debit_quicksave)
+                        transaction.description = "QuickSave (Bank)"
+                        transaction.paystack_auth_code = paystack_auth_code
+                        transaction.source_channel = "direct_debit"
                     elif is_direct_debit:
                         transaction.description = "QuickSave (Bank verification)"
                         transaction.paystack_auth_code = paystack_auth_code
@@ -10048,6 +10056,19 @@ def paystack_webhook_processing(event, ip_address, ip_is_paystack, header_data):
                         from_email=from_email,
                         recipient_list=recipient_list,
                     )
+
+                    if is_direct_debit:
+                        # Bank debits land minutes after the tap, so tell them.
+                        send_push_notification(
+                            user=user,
+                            title="QuickSave Successful! 🎉",
+                            message=(f"₦{amount:,.0f} from your bank is now in your savings. "
+                                     f"Keep growing your funds."),
+                            data={"type": "QuickSave", "status": "confirmed",
+                                  "amount": str(amount), "transaction_id": reference,
+                                  "channel": "direct_debit"},
+                            notif_type="CREDIT",
+                        )
 
                     user.confirm_referral_rewards(is_referrer=True)
                     return JsonResponse({"status": True}, status=status.HTTP_200_OK)

@@ -4,6 +4,7 @@ from unittest import mock
 
 from django.core.cache import cache
 from django.test import TestCase, override_settings
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from .direct_debit_models import BankMandate
@@ -273,3 +274,108 @@ class DirectDebitTest(TestCase):
         m.refresh_from_db()
         self.assertEqual(m.status, "inactive")
         self.assertFalse(AutoSave.objects.filter(active=True).exists())
+
+
+@override_settings(CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}})
+@mock.patch("authentication.direct_debit.send_push_notification")
+@mock.patch("authentication.direct_debit.send_transactional_email")
+@mock.patch("authentication.direct_debit.supported_banks", return_value=BANKS)
+@mock.patch("authentication.direct_debit.requests.post", side_effect=fake_post)
+@mock.patch("authentication.direct_debit.requests.get",
+            return_value=FakeResponse({"status": True, "data": {"status": "processing"}}))
+@mock.patch.dict("os.environ", {"DIRECT_DEBIT_MODE": "on"})
+class BankQuickSaveTest(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.user = CustomUser.objects.create_user(
+            email="saver@example.com", phone_number="08000000001", password="x",
+            first_name="Ada", last_name="Obi")
+        self.client = APIClient()
+        self.client.force_authenticate(self.user)
+
+    def save(self, amount="5,000"):
+        return self.client.post("/api/direct-debit/quicksave/", {"amount": amount}, format="json")
+
+    def link(self):
+        return BankMandate.objects.create(user=self.user, bank_name="OPay", bank_code="999992",
+                                          account_number="8123454821", reference="r1", status="active",
+                                          authorization_code="AUTH_dd1", activated_at=timezone.now())
+
+    def webhook(self, name, **data):
+        from .views import paystack_webhook_processing
+        with mock.patch("authentication.views.send_transactional_email"), \
+                mock.patch("authentication.views.send_push_notification") as push:
+            paystack_webhook_processing({"event": name, "data": data}, "1.1.1.1", True, {})
+        return push
+
+    def test_first_save_links_the_bank_for_that_amount(self, *_):
+        SENT.clear()
+        res = self.save()
+        self.assertEqual((res.status_code, res.data["status"]), (201, "link_bank"), res.data)
+        url, body = SENT[-1]
+        self.assertTrue(url.endswith("/transaction/initialize"))
+        self.assertEqual((body["amount"], body["channels"]), (500000, ["bank"]))
+        self.assertEqual(body["metadata"]["custom_filters"], {"recurring": True})
+        tx = Transaction.objects.get(transaction_id=body["reference"])
+        self.assertEqual((tx.amount, tx.status), (5000, "pending"))
+        m = BankMandate.objects.get()
+        self.assertIsNone(m.pending_amount)  # no AutoSave is started when it activates
+
+    def test_linked_bank_saves_with_one_tap_and_credits_on_webhook(self, *_):
+        self.link()
+        SENT.clear()
+        res = self.save()
+        self.assertEqual((res.status_code, res.data["status"]), (200, "processing"), res.data)
+        url, body = SENT[-1]
+        self.assertTrue(url.endswith("/transaction/charge_authorization"))
+        self.assertEqual((body["authorization_code"], body["amount"]), ("AUTH_dd1", 500000))
+        ref = res.data["quicksave"]["reference"]
+        self.assertTrue(ref.startswith("MFDDQ-"))
+        # A double tap doesn't debit twice.
+        self.assertEqual(self.save().status_code, 429)
+        push = self.webhook("charge.success", reference=ref, channel="direct_debit", amount=500000,
+                            customer={"email": self.user.email},
+                            authorization={"authorization_code": "AUTH_dd1", "channel": "direct_debit"})
+        tx = Transaction.objects.get(transaction_id=ref)
+        self.user.refresh_from_db()
+        self.assertEqual((tx.status, tx.description, self.user.savings), ("confirmed", "QuickSave (Bank)", 5000))
+        self.assertTrue(push.called)
+        self.assertFalse(Card.all_objects.filter(user=self.user).exists())
+        self.assertEqual(self.client.get(f"/api/direct-debit/quicksave/{ref}/").data["status"], "confirmed")
+
+    def test_bank_debit_labelled_as_bank_transfer_is_still_credited(self, *_):
+        self.link()
+        ref = self.save().data["quicksave"]["reference"]
+        self.webhook("charge.success", reference=ref, channel="bank_transfer", amount=500000,
+                     customer={"email": self.user.email},
+                     authorization={"authorization_code": "AUTH_dd1", "channel": "direct_debit"})
+        self.user.refresh_from_db()
+        self.assertEqual(Transaction.objects.get(transaction_id=ref).status, "confirmed")
+        self.assertEqual(self.user.savings, 5000)
+        self.assertFalse(Card.all_objects.filter(user=self.user).exists())
+
+    def test_nonsense_amount_is_a_clear_error(self, *_):
+        self.link()
+        self.assertEqual(self.save(amount="inf").status_code, 400)
+
+    def test_declined_debit_fails_at_once(self, *_):
+        self.link()
+        declined = lambda url, json=None, **kw: FakeResponse(
+            {"status": True, "data": {"status": "failed", "gateway_response": "Insufficient funds"}})
+        with mock.patch("authentication.direct_debit.requests.post", side_effect=declined):
+            res = self.save()
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("Insufficient funds", res.data["error"])
+        self.assertEqual(Transaction.objects.get().status, "failed")
+
+    def test_failed_debit_seen_when_following_it(self, *_):
+        self.link()
+        ref = self.save().data["quicksave"]["reference"]
+        with mock.patch("authentication.direct_debit.requests.get",
+                        return_value=FakeResponse({"status": True, "data": {"status": "failed"}})):
+            self.assertEqual(self.client.get(f"/api/direct-debit/quicksave/{ref}/").data["status"], "failed")
+
+    def test_minimum_and_off(self, *_):
+        self.assertEqual(self.save("100").status_code, 400)
+        with mock.patch.dict("os.environ", {"DIRECT_DEBIT_MODE": "off"}):
+            self.assertEqual(self.save().status_code, 403)

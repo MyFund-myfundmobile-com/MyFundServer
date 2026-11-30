@@ -10,7 +10,7 @@ from .top_saver_views import top_saver_interview, top_saver_video, top_saver_cla
 from .statement_views import download_savings_statement, preview_savings_statement, verify_savings_statement
 from .exec_interest import admin_exec_interests, start_exec_interest, submit_exec_interest
 from .ambassador_leaders import leader_hub, leader_message
-from .direct_debit import direct_debit_overview, direct_debit_autosave, direct_debit_mandate_status, direct_debit_cancel_mandate
+from .direct_debit import direct_debit_overview, direct_debit_autosave, direct_debit_mandate_status, direct_debit_cancel_mandate, direct_debit_quicksave, direct_debit_quicksave_status
 from .foya import foya_today, foya_event, foya_admin, foya_admin_positions
 from . import views
 from django.conf import settings
@@ -264,6 +264,8 @@ urlpatterns = [
     # AutoSave from a bank account, no card (Paystack Direct Debit)
     path("direct-debit/", direct_debit_overview, name="direct_debit_overview"),
     path("direct-debit/autosave/", direct_debit_autosave, name="direct_debit_autosave"),
+    path("direct-debit/quicksave/", direct_debit_quicksave, name="direct_debit_quicksave"),
+    path("direct-debit/quicksave/<str:reference>/", direct_debit_quicksave_status, name="direct_debit_quicksave_status"),
     path("direct-debit/mandates/<int:mandate_id>/", direct_debit_mandate_status, name="direct_debit_mandate_status"),
     path("direct-debit/mandates/<int:mandate_id>/cancel/", direct_debit_cancel_mandate, name="direct_debit_cancel_mandate"),
     path(
