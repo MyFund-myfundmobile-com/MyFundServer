@@ -198,6 +198,21 @@ class AmbassadorLeaderMessageTest(TestCase):
         self.assertNotIn("email", row)
         self.assertNotIn("phone", row)
 
+    def test_me_lead_can_follow_up(self, push, email):
+        patcher = patch.dict(ambassador_leaders.LEADERS[4], {self.growth.id: "me_lead"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        client = APIClient()
+        client.force_authenticate(self.growth)
+        data = client.get("/api/ambassador/leader/").data
+        self.assertEqual(data["can"], {"contacts": True, "email": True, "push": False})
+        self.assertIn("phone", data["ambassadors"][0])
+        self.assertEqual(len(data["hall_of_fame"]), 8)  # every leader sees the Hall of Fame
+        self.assertEqual(self.send(self.growth, channel="email", user_ids=[self.member.id], subject="s",
+                                   message="x").status_code, 200)
+        self.assertEqual(self.send(self.growth, channel="push", user_ids=[self.member.id],
+                                   message="x").status_code, 403)
+
     def test_daily_limit(self, push, email):
         for _ in range(ambassador_leaders.DAILY_MESSAGE_LIMIT):
             self.send(self.lead, channel="push", user_ids=[self.member.id], message="x")
