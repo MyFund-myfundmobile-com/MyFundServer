@@ -57,6 +57,31 @@ class AmbassadorLeaderHubTest(TestCase):
         self.assertIn("email", res.data["ambassadors"][0])
         self.assertFalse({"balance", "savings", "wallet"} & set(res.data["ambassadors"][0]))
 
+    def test_monthly_history_for_chips_and_trend(self, *_):
+        data = self.get(self.lead).data
+        keys = [m["key"] for m in data["monthly"]]
+        self.assertEqual(keys[0], "2026-10")  # from the cohort's start
+        self.assertEqual(keys, sorted(keys))
+        current = data["monthly"][-1]
+        self.assertTrue(current["in_progress"])
+        self.assertEqual(current["key"], date.today().strftime("%Y-%m"))
+        self.assertEqual({k: current[k] for k in data["this_month"]}, data["this_month"])
+        self.assertFalse(any(m["in_progress"] for m in data["monthly"][:-1]))
+
+    def test_hall_of_fame(self, *_):
+        awards = {a["key"]: a for a in self.get(self.lead).data["hall_of_fame"]}
+        self.assertEqual(list(awards)[:3], ["overall", "punctual", "improved"])
+        self.assertEqual([w["name"] for w in awards["recruiter"]["winners"]], ["Member Test"])
+        self.assertEqual(awards["recruiter"]["winners"][0]["value"], "1 sign-up")
+        self.assertEqual([w["name"] for w in awards["punctual"]["winners"]], ["Lead Test"])
+        self.assertEqual(awards["converter"]["winners"], [])  # nobody has 5 sign-ups
+        self.assertEqual(awards["confirmed"]["winners"], [])  # nobody wins on 0
+
+    def test_staff_accounts_cannot_win(self, *_):
+        CustomUser.objects.filter(pk=self.member.pk).update(is_staff=True)
+        awards = {a["key"]: a for a in self.get(self.lead).data["hall_of_fame"]}
+        self.assertEqual(awards["recruiter"]["winners"], [])
+
     def test_non_leaders_are_refused(self, *_):
         for u in (self.member, self.other, self.plain):
             self.assertEqual(self.get(u).status_code, 403)

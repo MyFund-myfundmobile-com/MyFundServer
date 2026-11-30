@@ -242,6 +242,102 @@ def activity_status(row, recent_meeting):
     return "nudge"
 
 
+HALL_OF_FAME_MIN_SIGNUPS_FOR_CONVERSION = 5
+HALL_OF_FAME_MAX_WINNERS = 3  # joint winners shown when tied
+
+
+def _award(key, title, icon, description, scored, unit, note=None):
+    """scored: [(row, sort_key, value)]. The best sort_key wins; anyone tied
+    on it shares the award. Nobody wins on a value of 0."""
+    scored = [s for s in scored if s[2]]
+    winners = []
+    if scored:
+        best = max(s[1] for s in scored)
+        winners = [{"id": r["id"], "name": r["name"], "photo": r["photo"],
+                    "value": unit(v)} for r, k, v in sorted(scored, key=lambda s: s[0]["name"]) if k == best]
+    return {"key": key, "title": title, "icon": icon, "description": description,
+            "winners": winners[:HALL_OF_FAME_MAX_WINNERS], "note": note}
+
+
+def hall_of_fame(members, rows, per_month, scores, month_keys):
+    """End-of-cohort awards, cohort-to-date so leaders can watch the race.
+    Staff/test accounts in the cohort can't win."""
+    from .models import AmbassadorAttendanceSubmission
+
+    staff = {m.id for m in members if is_staff_viewer(m) or m.is_staff or m.is_superuser}
+    eligible = [r for r in rows if r["id"] not in staff]
+
+    def cohort_total(field, uid):
+        return sum(per_month[k][field].get(uid, 0) for k in month_keys)
+
+    def plural(word):
+        return lambda v: f"{v} {word}{'' if v == 1 else 's'}"
+
+    # Punctuality: meetings attended, then how soon after the meeting the
+    # form came in (the app doesn't record join times).
+    lag_hours = {}
+    for uid, day, created in (AmbassadorAttendanceSubmission.objects
+                              .filter(user_id__in=[r["id"] for r in eligible], month__in=month_keys,
+                                      attendance_date__isnull=False)
+                              .values_list("user_id", "attendance_date", "created_at")):
+        meeting = timezone.make_aware(datetime.combine(day, datetime.min.time()))
+        lag_hours.setdefault(uid, []).append(max((created - meeting).total_seconds() / 3600, 0))
+    avg_lag = {uid: sum(v) / len(v) for uid, v in lag_hours.items()}
+
+    first_key, last_key = month_keys[0], month_keys[-1]
+
+    def jump(r):
+        s = scores.get(r["id"], {})
+        return s.get(last_key, Decimal("0")) - s.get(first_key, Decimal("0"))
+
+    def conversion(r):
+        signups = cohort_total("signups", r["id"])
+        if signups < HALL_OF_FAME_MIN_SIGNUPS_FOR_CONVERSION:
+            return 0
+        return round(cohort_total("first_deposits", r["id"]) * 100 / signups)
+
+    def consistent_months(r):
+        return sum(1 for k in month_keys
+                   if per_month[k]["signups"].get(r["id"], 0) and per_month[k]["attendance"].get(r["id"], 0))
+
+    points = lambda v: f"{v:,.0f} pts"  # noqa: E731
+    awards = [
+        _award("overall", "Overall Best Performance", "trophy",
+               "Most cohort points (sign-ups, referrals, deposits, attendance and more).",
+               [(r, Decimal(r["points_total"]), Decimal(r["points_total"])) for r in eligible], points),
+        _award("punctual", "Most Punctual", "time",
+               "Most meetings attended. Ties go to whoever submits their attendance form soonest after the meeting.",
+               [(r, (cohort_total("attendance", r["id"]), -avg_lag.get(r["id"], 1e9)),
+                 cohort_total("attendance", r["id"])) for r in eligible], plural("meeting")),
+        _award("improved", "Most Improved", "trending-up",
+               f"Biggest rise in monthly points from {datetime.strptime(first_key, '%Y-%m'):%B} to this month.",
+               [(r, jump(r), max(jump(r), 0)) for r in eligible] if len(month_keys) > 1 else [],
+               lambda v: f"+{v:,.0f} pts",
+               None if len(month_keys) > 1 else "Opens in the cohort's second month."),
+        _award("recruiter", "Top Recruiter", "people",
+               "Most sign-ups through their referral link.",
+               [(r, cohort_total("signups", r["id"]), cohort_total("signups", r["id"])) for r in eligible],
+               plural("sign-up")),
+        _award("confirmed", "Referral Champion", "checkmark-circle",
+               "Most confirmed referrals, the cohort's key focus.",
+               [(r, cohort_total("confirmed", r["id"]), cohort_total("confirmed", r["id"])) for r in eligible],
+               plural("confirmed referral")),
+        _award("converter", "Best Converter", "swap-horizontal",
+               f"Highest share of sign-ups who made a first deposit "
+               f"(at least {HALL_OF_FAME_MIN_SIGNUPS_FOR_CONVERSION} sign-ups).",
+               [(r, (conversion(r), cohort_total("first_deposits", r["id"])), conversion(r)) for r in eligible],
+               lambda v: f"{v}% converted"),
+        _award("consistent", "Most Consistent", "calendar",
+               "Most months with at least one sign-up and one meeting attended.",
+               [(r, (consistent_months(r), Decimal(r["points_total"])), consistent_months(r)) for r in eligible],
+               plural("month")),
+        _award("saver", "Leading by Example", "wallet",
+               "Longest savings streak: months in a row saving more than they withdrew.",
+               [(r, r["streak_months"], r["streak_months"]) for r in eligible], plural("month")),
+    ]
+    return awards
+
+
 def _total(counts, field):
     return sum(counts[field].values())
 
@@ -265,8 +361,12 @@ def build_hub(user, number, role):
     cohort_keys = [k for k in performance_months("all_time", cohort.start_date or today) if k >= start_key]
     scores = _cohort_points_batch(members, sorted(set(cohort_keys + [this_key])), config)
 
-    now = _month_counts(ids, this_key, config)
-    before = _month_counts(ids, last_key, config) if last_key >= start_key else None
+    # Every cohort month, oldest first: the month chips and trend charts,
+    # and the Hall of Fame's cohort-to-date totals.
+    month_keys = sorted(set(k for k in cohort_keys if k <= this_key) | {this_key})
+    per_month = {k: _month_counts(ids, k, config) for k in month_keys}
+    now = per_month[this_key]
+    before = per_month.get(last_key) if last_key >= start_key else None
 
     # Last two meetings anyone in the cohort submitted attendance for.
     # Ordered by submission time: older rows use "2026-W42" keys, which
@@ -348,6 +448,14 @@ def build_hub(user, number, role):
         "month_label": today.strftime("%B %Y"),
         "this_month": this_totals,
         "last_month": totals(before),
+        # Oldest first; the last entry is the current (unfinished) month.
+        "monthly": [
+            {"key": k, "label": datetime.strptime(k, "%Y-%m").strftime("%B %Y"),
+             "short": datetime.strptime(k, "%Y-%m").strftime("%b"),
+             "in_progress": k == this_key, **totals(per_month[k])}
+            for k in month_keys
+        ],
+        "hall_of_fame": hall_of_fame(members, rows, per_month, scores, month_keys),
         "conversion": {
             "signups": signups,
             "first_deposits": this_totals["first_deposits"],
