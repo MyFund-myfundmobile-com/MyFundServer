@@ -2996,10 +2996,14 @@ REPORT_RANK_ORDER = ("-total_points_awarded", "submitted_at", "id")
 # Internal accounts kept off the report list and out of the ranks - the
 # list is screenshotted for ambassadors. Their status is left alone.
 HIDDEN_REPORT_EMAILS = ["company@myfundmobile.com"]
+# Staff accounts in a cohort, by account ID (no personal details in code):
+# Akanni Ade, Janet Adegbenro.
+HIDDEN_REPORT_USER_IDS = (51, 1150)
 
 
 def visible_reports():
-    return AmbassadorMonthlyReport.objects.exclude(user__email__in=HIDDEN_REPORT_EMAILS)
+    return AmbassadorMonthlyReport.objects.exclude(user__email__in=HIDDEN_REPORT_EMAILS).exclude(
+        user_id__in=HIDDEN_REPORT_USER_IDS)
 
 
 class ReportChangeList(ChangeList):
@@ -3048,7 +3052,7 @@ class AmbassadorMonthlyReportAdmin(admin.ModelAdmin):
         qs = super().get_queryset(request)
         # Only the list hides them; their reports still open by direct link.
         if request.resolver_match and request.resolver_match.url_name.endswith("_changelist"):
-            qs = qs.exclude(user__email__in=HIDDEN_REPORT_EMAILS)
+            qs = qs.exclude(user__email__in=HIDDEN_REPORT_EMAILS).exclude(user_id__in=HIDDEN_REPORT_USER_IDS)
         return qs
 
     list_filter = (
@@ -3328,7 +3332,7 @@ class AmbassadorMonthlyReportAdmin(admin.ModelAdmin):
         if month and cohort_id:
             missing = CustomUser.objects.filter(
                 ambassador_cohort_id=cohort_id, is_ambassador=True
-            ).exclude(ambassador_reports__month=month).exclude(email__in=HIDDEN_REPORT_EMAILS)
+            ).exclude(ambassador_reports__month=month).exclude(email__in=HIDDEN_REPORT_EMAILS).exclude(pk__in=HIDDEN_REPORT_USER_IDS)
             names = [u.first_name or u.email for u in missing[:20]]
             if names:
                 more = missing.count() - len(names)
