@@ -2816,12 +2816,13 @@ def autosubmit_missing_ambassador_reports_for_previous_month():
             ).count()
 
             # 2. Confirmed referrals for previous month
+            from .models import signup_window_q
             confirmed_submitted = CustomUser.objects.filter(
                 referral=user,
                 referral_reward_confirmed_at__gte=previous_month_start,
                 referral_reward_confirmed_at__lte=previous_month_end,
                 referral_reward_granted=True,
-            ).count()
+            ).filter(signup_window_q("referral_reward_confirmed_at")).count()
 
             # 3. Attendance count for previous month
             attendance_submitted = AmbassadorAttendanceSubmission.objects.filter(

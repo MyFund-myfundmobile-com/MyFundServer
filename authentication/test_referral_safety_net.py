@@ -96,10 +96,11 @@ class PreAmbassadorReferralTests(ReferralTestBase):
 
     def test_first_deposits_count_only_referrals_since_joining(self):
         for user in (self.before, self.since):
-            Transaction.objects.create(
+            t = Transaction.objects.create(
                 user=user, transaction_type="credit", status="confirmed", amount=Decimal("5000"),
-                description="QuickSave", credited_to="SAVINGS", transaction_id=f"qs-{user.pk}",
-                date=timezone.make_aware(timezone.datetime(2026, 10, 5)))
+                description="QuickSave", credited_to="SAVINGS", transaction_id=f"qs-{user.pk}")
+            # date is auto_now_add, so set it afterwards.
+            Transaction.objects.filter(pk=t.pk).update(date=timezone.make_aware(timezone.datetime(2026, 10, 5)))
         self.assertEqual(
             first_deposit_referral_counts([self.amb.id], "2026-10", Decimal("2000")), {self.amb.id: 1})
 

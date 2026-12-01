@@ -14557,8 +14557,10 @@ class TopReferralsAPIView(APIView):
         if ambassador_view:
             # Match the programme's point rule: referrals made before a
             # member joined their ambassador cohort do not count.
-            from .models import _referred_since_ambassador
+            from .models import _referred_since_ambassador, signup_window_q
             referral_users = referral_users.filter(_referred_since_ambassador())
+            # ...and confirmations only count inside the sign-up window.
+            confirmed_filter &= signup_window_q("referral_reward_confirmed_at")
         ref_stats = (
             referral_users
             .filter(signup_filter | confirmed_filter)

@@ -4044,11 +4044,56 @@ def _referred_since_ambassador(prefix=""):
         **{f"{prefix}date_joined__date__gte": F(start)})
 
 
+# From December 2026 a referral only earns an ambassador points if they
+# confirm / make their first deposit in the month they signed up, or in the
+# first 7 days of the next month. Earlier months are left as they were paid.
+SIGNUP_WINDOW_RULE_START = (2026, 12, 1)
+SIGNUP_WINDOW_GRACE_DAYS = 7
+
+
+def _signup_window_rule_start():
+    from datetime import datetime
+    return timezone.make_aware(datetime(*SIGNUP_WINDOW_RULE_START))
+
+
+def within_signup_window(joined_at, event_at):
+    """True if event_at (a confirmation or first deposit) still counts for
+    the ambassador: in the referral's sign-up month or the first
+    SIGNUP_WINDOW_GRACE_DAYS days of the next month (Lagos time)."""
+    from datetime import timedelta
+    if event_at < _signup_window_rule_start():
+        return True
+    tz = timezone.get_current_timezone()
+    joined_month = timezone.localtime(joined_at, tz).strftime("%Y-%m")
+    return joined_month in (
+        timezone.localtime(event_at, tz).strftime("%Y-%m"),
+        timezone.localtime(event_at - timedelta(days=SIGNUP_WINDOW_GRACE_DAYS), tz).strftime("%Y-%m"),
+    )
+
+
+def signup_window_q(event_field, prefix=""):
+    """within_signup_window as a filter, for querysets of referrals."""
+    from datetime import timedelta
+    from django.db.models import DateTimeField, ExpressionWrapper
+    from django.db.models.functions import TruncMonth
+    from django.db.models.lookups import Exact
+    tz = timezone.get_current_timezone()
+    joined = TruncMonth(f"{prefix}date_joined", tzinfo=tz)
+    event = F(f"{prefix}{event_field}")
+    grace_back = ExpressionWrapper(event - timedelta(days=SIGNUP_WINDOW_GRACE_DAYS), output_field=DateTimeField())
+    return (
+        Q(**{f"{prefix}{event_field}__lt": _signup_window_rule_start()})
+        | Q(Exact(TruncMonth(event, tzinfo=tz), joined))
+        | Q(Exact(TruncMonth(grace_back, tzinfo=tz), joined))
+    )
+
+
 def first_deposit_referral_counts(ambassador_ids, month_key, min_amount):
     """{ambassador_id: number of their referrals whose first confirmed deposit
     of at least min_amount was made in month_key (YYYY-MM)}. Each referral
     counts once ever - in the month that deposit happened - and only if
-    they were referred since the ambassador joined."""
+    they were referred since the ambassador joined and (from Dec 2026) the
+    deposit fell within their sign-up window (within_signup_window)."""
     from datetime import datetime, timedelta
     from django.db.models import Min
     from .first_savings import DEPOSIT_PREFIXES
@@ -4067,10 +4112,12 @@ def first_deposit_referral_counts(ambassador_ids, month_key, min_amount):
         )
         .filter(_referred_since_ambassador("user__"))
         .filter(by_description | Q(credited_to__in=["SAVINGS", "INVESTMENT"]))
-        .values("user_id", "user__referral_id")
+        .values("user_id", "user__referral_id", "user__date_joined")
         .annotate(first=Min("date"))
         .filter(first__gte=start, first__lt=end)
     )
+    first_deposits = [row for row in first_deposits
+                      if within_signup_window(row["user__date_joined"], row["first"])]
     counts = {}
     for row in first_deposits:
         counts[row["user__referral_id"]] = counts.get(row["user__referral_id"], 0) + 1
@@ -4087,7 +4134,9 @@ def confirmed_referral_counts(ambassador_ids, month_key):
     standing}. Points show as soon as a referral is confirmed;
     mark_broken_referral_holds takes them back if the referral then pulls
     their savings below AMBASSADOR_REFERRAL_SAVINGS_THRESHOLD within the hold.
-    Referrals from before the ambassador joined don't count."""
+    Referrals from before the ambassador joined don't count, nor (from Dec
+    2026) ones confirmed outside their sign-up window - see
+    within_signup_window."""
     from datetime import datetime, timedelta
     from django.db.models import Count
 
@@ -4099,7 +4148,7 @@ def confirmed_referral_counts(ambassador_ids, month_key):
         referral_reward_confirmed_at__gte=start,
         referral_reward_confirmed_at__lt=end,
         referral_hold_broken_at__isnull=True,
-    ).filter(_referred_since_ambassador()).values("referral_id").annotate(n=Count("id")).values_list("referral_id", "n"))
+    ).filter(_referred_since_ambassador()).filter(signup_window_q("referral_reward_confirmed_at")).values("referral_id").annotate(n=Count("id")).values_list("referral_id", "n"))
 
 
 def mark_broken_referral_holds(hold_days, now=None):
