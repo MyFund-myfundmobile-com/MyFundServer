@@ -3,6 +3,7 @@ from .graduation_views import graduation
 from .book_views import book_access, book_progress, book_read
 from .first_savings import first_save_guide_event, first_savings_status_view
 from .groupbuy_interest import admin_groupbuy_interests, my_groupbuy_interests, register_groupbuy_interest
+from .wrapped import my_wrapped, wrapped_share_story, wrapped_share_token
 from django.urls import path, include
 from .request_views import requests_list, request_action, ambassador_export_link, ambassador_export, remind_application_drafts
 from .active_saver_views import active_saver_interview, active_saver_mine, active_saver_request, active_saver_upload, my_saving_streak, saver_story_link, saver_story_prompt
@@ -112,6 +113,9 @@ urlpatterns = [
     path("books/<slug:slug>/read/<str:token>/", book_read),
     path("first-savings/status/", first_savings_status_view),
     path("first-savings/guide/", first_save_guide_event),
+    path("wrapped/", my_wrapped),
+    path("wrapped/share-token/", wrapped_share_token),
+    path("wrapped/share/<str:token>/", wrapped_share_story),
     path("groupbuy-interest/", my_groupbuy_interests),
     path("groupbuy-interest/<int:property_id>/", register_groupbuy_interest),
     path("admin/groupbuy-interests/", admin_groupbuy_interests),
