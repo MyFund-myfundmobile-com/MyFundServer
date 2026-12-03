@@ -122,3 +122,14 @@ class WrappedTests(TestCase):
             self.assertTrue(wrapped.is_open(self.user))
         with patch.object(wrapped.timezone, "now", return_value=new_year):
             self.assertFalse(wrapped.is_open(self.user))
+
+    def test_event_invite_until_the_day(self):
+        from datetime import timezone as dt_tz
+        with patch.object(wrapped.timezone, "now", return_value=datetime(2026, 12, 3, 9, tzinfo=dt_tz.utc)):
+            ev = wrapped.upcoming_event()
+            self.assertEqual(ev["days_to_go"], 16)
+            self.assertIn("Anchor University", wrapped.share_story(wrapped.build_wrapped(self.user), "event", False)["sub"])
+        with patch.object(wrapped.timezone, "now", return_value=datetime(2026, 12, 19, 20, tzinfo=dt_tz.utc)):
+            self.assertIsNotNone(wrapped.upcoming_event())  # still the 19th in Lagos
+        with patch.object(wrapped.timezone, "now", return_value=datetime(2026, 12, 19, 23, 30, tzinfo=dt_tz.utc)):
+            self.assertIsNone(wrapped.upcoming_event())  # 20th in Lagos

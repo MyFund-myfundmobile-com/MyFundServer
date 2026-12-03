@@ -52,6 +52,19 @@ CLOSES = date(2026, 12, 31)
 CACHE_SECONDS = 60 * 60 * 3
 COMMUNITY_CACHE_SECONDS = 60 * 60 * 12
 SIGN_SALT = "myfund-wrapped"
+# The year-end get-together, invited from the end of Wrapped. Lives here (not
+# in the app) so details can change without an app update; the card stops
+# showing after the day.
+EVENT = {
+    "title": "MyFund Year-End Get-Together",
+    "date": "2026-12-19",
+    "time": "10:00",
+    "date_label": "Saturday, 19 December 2026",
+    "time_label": "10am",
+    "venue": "Multipurpose Hall, Anchor University",
+    "area": "Ayobo, Lagos",
+    "map_query": "Anchor University Multipurpose Hall, Ayobo, Lagos",
+}
 # A community percentage is only shown when it rests on at least this many members.
 MIN_BASE = 40
 JOLLOF_PLATE = 1500  # naira, for the "that's X plates of jollof" line
@@ -489,6 +502,15 @@ def build_wrapped(user):
     return data
 
 
+def upcoming_event():
+    """The get-together while it's still ahead (through the day itself)."""
+    today = timezone.now().astimezone(WAT).date()
+    day = date.fromisoformat(EVENT["date"])
+    if today > day:
+        return None
+    return {**EVENT, "days_to_go": (day - today).days}
+
+
 def is_open(user):
     today = timezone.now().astimezone(WAT).date()
     return user.is_staff or OPENS <= today <= CLOSES
@@ -504,7 +526,7 @@ def my_wrapped(request):
     except Exception:
         logger.exception("Wrapped failed for user %s", request.user.id)
         return Response({"available": False})
-    return Response({"available": True, **data})
+    return Response({"available": True, **data, "event": upcoming_event()})
 
 
 @api_view(["POST"])
@@ -568,6 +590,11 @@ def share_story(data, card, show_amounts):
                 "sub": sub, "photo": data.get("photo"), "crown": True}
     if card == "connector" and s["referrals"]:
         return {"kicker": "I brought", "big": f"{s['referrals']} friend{'s' if s['referrals'] != 1 else ''}", "sub": "to start their wealth journey on MyFund"}
+    if card == "event":
+        ev = upcoming_event()
+        if not ev:
+            return None
+        return {"kicker": "Join me at the", "big": ev["title"], "sub": f"{ev['date_label']}, {ev['time_label']} · {ev['venue']}, {ev['area']}"}
     if card == "persona" or card == "summary":
         out = {"kicker": f"{name}'s MyFund personality", "big": p["title"], "sub": p["blurb"], "icon": p["icon"], "colors": p["colors"]}
         if card == "summary":
