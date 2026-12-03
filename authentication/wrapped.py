@@ -64,6 +64,13 @@ EVENT = {
     "venue": "Multipurpose Hall, Anchor University",
     "area": "Ayobo, Lagos",
     "map_query": "Anchor University Multipurpose Hall, Ayobo, Lagos",
+    "register_url": "https://luma.com/h21c2gey",
+    # Group photos behind the invite, one after another each time it shows.
+    # Add more by dropping them in MyFundWebApp public/og/gettogether/ and
+    # listing them here - no app update needed.
+    "photos": [
+        "https://www.myfundmobile.com/og/gettogether/1.jpg",
+    ],
 }
 # A community percentage is only shown when it rests on at least this many members.
 MIN_BASE = 40
@@ -594,7 +601,12 @@ def share_story(data, card, show_amounts):
         ev = upcoming_event()
         if not ev:
             return None
-        return {"kicker": "Join me at the", "big": ev["title"], "sub": f"{ev['date_label']}, {ev['time_label']} · {ev['venue']}, {ev['area']}"}
+        import random
+
+        return {"kicker": "Join me at the", "big": ev["title"],
+                "sub": f"{ev['date_label']}, {ev['time_label']} · {ev['venue']}, {ev['area']}",
+                "register": ev["register_url"].replace("https://", ""),
+                "bg": random.choice(ev["photos"]) if ev.get("photos") else None}
     if card == "persona" or card == "summary":
         out = {"kicker": f"{name}'s MyFund personality", "big": p["title"], "sub": p["blurb"], "icon": p["icon"], "colors": p["colors"]}
         if card == "summary":
