@@ -9,9 +9,8 @@ Leader Hub in the app.
        subject?, message} - message ambassadors in their own cohort.
 
 Leaders are NOT staff and get no access to /api/admin/*. They see only
-their own cohort. Lead, Co-Lead, Secretary and the M&E Lead (follow-ups)
-also see members' email and phone and can email them; only the Lead can push
-(PERMISSIONS). Never balances or savings. Appointments live in LEADERS below (one entry per cohort,
+their own cohort. Every exec role sees members' email and phone (WhatsApp,
+call) and can email them; only the Lead can push (PERMISSIONS). Never balances or savings. Appointments live in LEADERS below (one entry per cohort,
 changed once a cohort); get-user-profile returns `ambassador_leader` so
 the app shows the Leader Hub entry without a release.
 """
@@ -34,8 +33,10 @@ PERMISSIONS = {
     "lead": {"contacts": True, "email": True, "push": True},
     "co_lead": {"contacts": True, "email": True, "push": False},
     "secretary": {"contacts": True, "email": True, "push": False},
+    "social_director": {"contacts": True, "email": True, "push": False},
     # M&E Lead follows up on quiet members: WhatsApp, call and email.
     "me_lead": {"contacts": True, "email": True, "push": False},
+    "growth_lead": {"contacts": True, "email": True, "push": False},
 }
 NO_PERMISSIONS = {"contacts": False, "email": False, "push": False}
 DAILY_MESSAGE_LIMIT = 15  # sends (not recipients) per leader per day

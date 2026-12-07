@@ -176,10 +176,11 @@ class AmbassadorLeaderMessageTest(TestCase):
         self.assertEqual(self.send(self.sec, channel="email", user_ids=[self.member.id], subject="s",
                                    message="x").status_code, 200)
 
-    def test_other_roles_and_members_cannot_message(self, push, email):
-        for u in (self.growth, self.member):
-            self.assertEqual(self.send(u, channel="email", user_ids=[self.lead.id], subject="s",
-                                       message="x").status_code, 403)
+    def test_members_cannot_message_and_execs_cannot_push(self, push, email):
+        self.assertEqual(self.send(self.member, channel="email", user_ids=[self.lead.id], subject="s",
+                                   message="x").status_code, 403)
+        self.assertEqual(self.send(self.growth, channel="push", user_ids=[self.member.id],
+                                   message="x").status_code, 403)
         push.assert_not_called()
         email.assert_not_called()
 
@@ -188,15 +189,17 @@ class AmbassadorLeaderMessageTest(TestCase):
         self.assertEqual(r.status_code, 403)
         email.assert_not_called()
 
-    def test_contacts_only_for_contact_roles(self, push, email):
+    def test_every_exec_role_sees_contacts(self, push, email):
+        for role in ambassador_leaders.ROLE_ORDER:
+            self.assertTrue(ambassador_leaders.permissions_for(role)["contacts"], role)
         client = APIClient()
-        client.force_authenticate(self.sec)
-        row = client.get("/api/ambassador/leader/").data["ambassadors"][0]
-        self.assertIn("email", row)
-        client.force_authenticate(self.growth)
-        row = client.get("/api/ambassador/leader/").data["ambassadors"][0]
-        self.assertNotIn("email", row)
-        self.assertNotIn("phone", row)
+        for u in (self.sec, self.growth):
+            client.force_authenticate(u)
+            row = client.get("/api/ambassador/leader/").data["ambassadors"][0]
+            self.assertIn("email", row)
+            self.assertIn("phone", row)
+        client.force_authenticate(self.member)
+        self.assertEqual(client.get("/api/ambassador/leader/").status_code, 403)
 
     def test_me_lead_can_follow_up(self, push, email):
         patcher = patch.dict(ambassador_leaders.LEADERS[4], {self.growth.id: "me_lead"})
