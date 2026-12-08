@@ -63,6 +63,11 @@ class FinanceReportTests(TestCase):
         self.assertEqual(income["float"]["values"][2], "2700.00")
         self.assertEqual(r["months_included"], ["Jan", "Feb", "Mar"])
         self.assertEqual(r["ledger_count"], len(r["ledger"]))
+        by_cat = {row["category"]: row for row in r["ledger"]}
+        self.assertEqual(by_cat["Service charge"]["transaction"]["user_email"], "s@x.com")
+        self.assertEqual(by_cat["Ambassador stipend"]["transaction"]["transaction_type"], "credit")
+        self.assertNotIn("transaction", by_cat["Payroll"])
+        self.assertNotIn("_tx", by_cat["Payroll"])
         self.assertEqual(r["ledger"][0]["date"] >= r["ledger"][-1]["date"], True)
         self.assertEqual(self.get(self.founder, year=2025).data["income"][0]["total"], "50.00")
 

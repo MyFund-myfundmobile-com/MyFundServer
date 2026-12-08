@@ -196,14 +196,13 @@ def build_report(year, today=None):
 
 
 def build_ledger(year):
-    """Every recorded money movement behind the P&L, newest first."""
+    """Every recorded money movement behind the P&L (the app's Ledger tab), newest first."""
     start, end = date(year, 1, 1), date(year, 12, 31)
     rows = []
-    for t in _service_charges(start, end).select_related("user").only(
-        "id", "date", "description", "service_charge", "user__email"
-    ):
+    for t in _service_charges(start, end).select_related("user"):
         rows.append({"id": f"sc-{t.id}", "date": t.date.date(), "type": "income", "category": "Service charge",
-                     "description": t.description or "Service charge", "amount": money(t.service_charge)})
+                     "description": t.description or "Service charge", "amount": money(t.service_charge),
+                     "_tx": t})
     for p in _payroll(start, end):
         rows.append({"id": f"pay-{p.id}", "date": timezone.localtime(p.created_at).date(), "type": "expense",
                      "category": "Payroll", "description": p.description or f"Salary: {p.name or p.email}",
@@ -211,7 +210,8 @@ def build_ledger(year):
     for s in _stipends(start, end).select_related("user"):
         who = f"{s.user.first_name} {s.user.last_name}".strip() if s.user else ""
         rows.append({"id": f"st-{s.id}", "date": s.date.date(), "type": "expense", "category": "Ambassador stipend",
-                     "description": f"{s.description}{' - ' + who if who else ''}", "amount": money(s.amount)})
+                     "description": f"{s.description}{' - ' + who if who else ''}", "amount": money(s.amount),
+                     "_tx": s})
     for e in _expenses(start, end):
         rows.append({"id": f"ox-{e.id}", "expense_id": e.id, "date": e.date_incurred, "type": "expense",
                      "category": EXPENSE_CATEGORIES.get(e.category, e.category), "description": e.description,
@@ -318,7 +318,7 @@ def report_pdf(report, ledger):
     story += [table, Spacer(1, 3 * mm), Paragraph(report["note"] + " Brackets are negative.", small)]
 
     if ledger:
-        story += [PageBreak(), Paragraph(f"Transactions · {report['year']} ({len(ledger)})", styles["Heading2"])]
+        story += [PageBreak(), Paragraph(f"Ledger · {report['year']} ({len(ledger)})", styles["Heading2"])]
         rows = [["Date", "Type", "Category", "Description", "Amount"]]
         for r in ledger:
             amount = r["amount"] if r["type"] == "income" else -r["amount"]
@@ -353,7 +353,7 @@ class AdminFinanceReportView(APIView):
 
         export = request.query_params.get("export")
         if export == "transactions_csv":
-            return _download(ledger_csv(build_ledger(year)), f"MyFund_Transactions_{year}.csv", "text/csv")
+            return _download(ledger_csv(build_ledger(year)), f"MyFund_Ledger_{year}.csv", "text/csv")
         report = build_report(year)
         if export == "pnl_csv":
             return _download(pnl_csv(report), f"MyFund_Profit_and_Loss_{year}.csv", "text/csv")
@@ -366,10 +366,20 @@ class AdminFinanceReportView(APIView):
         ledger = build_ledger(year)
         report["years"] = years
         report["ledger_count"] = len(ledger)
-        report["ledger"] = [
-            {**r, "date": r["date"].isoformat(), "amount": str(r["amount"])} for r in ledger[:LEDGER_PREVIEW]
-        ]
+        report["ledger"] = [_ledger_json(r) for r in ledger[:LEDGER_PREVIEW]]
         return Response(report)
+
+
+def _ledger_json(row):
+    """App row. Service charges and stipends are real user transactions, so
+    they carry the same payload the TXNS tab's detail modal reads."""
+    from .serializers import AdminTransactionListSerializer
+
+    out = {k: v for k, v in row.items() if k != "_tx"}
+    out.update(date=row["date"].isoformat(), amount=str(row["amount"]))
+    if row.get("_tx") is not None:
+        out["transaction"] = AdminTransactionListSerializer(row["_tx"]).data
+    return out
 
 
 def _download(content, filename, content_type):
