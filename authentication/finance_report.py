@@ -16,7 +16,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 from django.db.models import Min, Q, Sum
-from django.db.models.functions import Coalesce
+from django.db.models.functions import Coalesce, TruncMonth
 from django.http import HttpResponse
 from django.utils import timezone
 from rest_framework.permissions import IsAuthenticated
@@ -98,6 +98,24 @@ def build_report(year, today=None):
     )
     savings, investment = money(balances["s"]), money(balances["i"])
 
+    # One grouped query per source (not per month) keeps this fast on the
+    # remote DB: {month_number: total}.
+    y_start, y_end = date(year, 1, 1), date(year, 12, 31)
+
+    def by_month(qs, date_field, amount_field, extra=()):
+        grouped = (qs.annotate(m=TruncMonth(date_field)).values("m", *extra)
+                   .annotate(t=Sum(amount_field)).values_list("m", *extra, "t"))
+        out = {}
+        for m, *rest in grouped:
+            key = (m.month, *rest[:-1]) if extra else m.month
+            out[key] = out.get(key, Decimal("0")) + (rest[-1] or Decimal("0"))
+        return out
+
+    service = by_month(_service_charges(y_start, y_end), "date", "service_charge")
+    payroll = by_month(_payroll(y_start, y_end), "created_at", "amount")
+    stipends = by_month(_stipends(y_start, y_end), "date", "amount")
+    opex = by_month(_expenses(y_start, y_end), "date_incurred", "amount", extra=("category",))
+
     lines = {k: [] for k in ["service", "float", "roi", "payroll", "stipends"]}
     lines.update({f"opex_{c}": [] for c in EXPENSE_CATEGORIES})
     months_included = []
@@ -109,14 +127,13 @@ def build_report(year, today=None):
             continue
         months_included.append(MONTHS[m - 1])
         days = Decimal((min(end, today) - start).days + 1)
-        lines["service"].append(_sum(_service_charges(start, end), "service_charge"))
+        lines["service"].append(money(service.get(m)))
         lines["float"].append(money((savings + investment) * MYFUND_RATE / 365 * days))
         lines["roi"].append(money((savings * SAVINGS_USER_RATE + investment * INVESTMENT_USER_RATE) / 365 * days))
-        lines["payroll"].append(_sum(_payroll(start, end), "amount"))
-        lines["stipends"].append(_sum(_stipends(start, end), "amount"))
-        by_cat = dict(_expenses(start, end).values("category").annotate(t=Sum("amount")).values_list("category", "t"))
+        lines["payroll"].append(money(payroll.get(m)))
+        lines["stipends"].append(money(stipends.get(m)))
         for c in EXPENSE_CATEGORIES:
-            lines[f"opex_{c}"].append(money(by_cat.get(c)))
+            lines[f"opex_{c}"].append(money(opex.get((m, c))))
 
     def row(key, label, section, modelled=False):
         values = lines[key]
