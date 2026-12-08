@@ -76,6 +76,9 @@ def serialize(obj, kind, request):
             return name
         return request.build_absolute_uri(value.url if hasattr(value, "url") else name)
     data = {"id": obj.pk, "kind": kind, "name": f"{user.first_name} {user.last_name}".strip(), "email": user.email, "phone": user.phone_number, "avatar": image("profile_picture"), "created_at": user.updated_at if kind == "kyc" else obj.created_at}
+    if kind in ("top_saver", "active_saver"):
+        from .story_funnel import progress
+        data["story_progress"] = progress(obj, kind)
     if kind == "active_saver":
         from .active_saver_views import serialize_request
         return serialize_request(obj, data)
@@ -357,6 +360,27 @@ def requests_list(request):
         if withdrawal_filter == "due":
             return qs.filter(withdrawal_type="scheduled", scheduled_processing_date__lte=timezone.localdate())
         return qs.filter(withdrawal_type=withdrawal_filter)
+    stage = request.query_params.get("stage", "")
+    if stage and kind in ("top_saver", "active_saver"):
+        # Story chips: one cohort month, one stage tab, plus the funnel.
+        from .story_funnel import STAGES, STORY_KINDS, funnel, parse_month, progress
+        if stage not in STAGES:
+            raise ValidationError("Invalid story stage.")
+        info = funnel(kind, parse_month(request.query_params.get("month")))
+        if not info["current"]:
+            return Response({"results": [], "count": 0, "counts": request_counts(), "funnel": info})
+        year, month = parse_month(info["current"]["month"])
+        qs = filtered(STORY_KINDS[kind].objects.select_related("user").filter(year=year, month=month, status=stage), kind)
+        if stage == "started":
+            # Closest to finishing first, so they get nudged first.
+            rows = sorted(qs[:500], key=lambda obj: (-progress(obj, kind)["percent"], -obj.updated_at.timestamp()))
+            page = rows[offset:offset + 20]
+            total = len(rows)
+        else:
+            qs = qs.order_by("-submitted_at" if stage == "submitted" else "-updated_at", "-pk")
+            page, total = qs[offset:offset + 20], qs.count()
+        return Response({"results": [serialize(obj, kind, request) for obj in page], "count": total,
+                         "counts": request_counts(), "funnel": info})
     def ordered(qs, request_kind):
         date_field = "updated_at" if request_kind == "kyc" else "created_at"
         if sort.startswith("amount") and request_kind not in {"kyc", "phone_change", "influencer", "top_saver", "active_saver"}:
