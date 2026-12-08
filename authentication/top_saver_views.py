@@ -168,9 +168,10 @@ def _alert_interview_team(recognition, kind, title, line, details=""):
             f"Email: {escape(user.email)}<br><br>"
             "Their answers are in the MyFund app: Admin → Requests → Top Saver.")
     for admin in _interview_team():
-        # Requests is approvers-only in the app; everyone else lands on Admin.
+        # Approvers and CX / Engagement staff open the Top Saver chip;
+        # anyone else lands on Admin.
         screen_params = ({"screen": "AdminRequestsTab", "params": {"kind": "top_saver"}}
-                         if admin.email.lower() in REQUEST_APPROVERS else None)
+                         if admin.email.lower() in REQUEST_APPROVERS or admin.is_staff else None)
         try:
             send_push_notification(
                 admin, title=title, message=summary, notif_type="ADMIN_ALERT",
@@ -188,6 +189,11 @@ def _alert_interview_team(recognition, kind, title, line, details=""):
 def notify_started(recognition):
     _alert_interview_team(recognition, "TOP_SAVER_INTERVIEW_STARTED", "🏆 Top Saver interview started",
                           "has started their Top Saver interview form.")
+
+
+def notify_submitted(recognition):
+    _alert_interview_team(recognition, "TOP_SAVER_INTERVIEW_SUBMITTED", "✅ Top Saver interview submitted",
+                          "has submitted their Top Saver interview.")
 
 
 def notify_interview_booked(recognition):
@@ -258,9 +264,13 @@ def top_saver_interview(request):
                 return Response({"error": "Please complete: " + "; ".join(missing)}, status=400)
             recognition.status = "submitted"
             recognition.submitted_at = timezone.now()
+            # One alert per submission: a live-interview request or an
+            # earlier Calendly booking already tells the team.
+            from .ambassador_application_views import _run_in_background
             if answers.get("live_interview") == "Yes" and not _is_booked(answers):
-                from .ambassador_application_views import _run_in_background
                 transaction.on_commit(lambda: _run_in_background(lambda: notify_live_interview(recognition)))
+            elif not _is_booked(answers):
+                transaction.on_commit(lambda: _run_in_background(lambda: notify_submitted(recognition)))
         recognition.save()
         if _is_booked(answers) and not was_booked:
             from .ambassador_application_views import _run_in_background

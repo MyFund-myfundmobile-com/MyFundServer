@@ -11,7 +11,7 @@ from django.shortcuts import get_object_or_404
 from rest_framework.decorators import api_view, authentication_classes, permission_classes
 from rest_framework.permissions import AllowAny, BasePermission
 from rest_framework.response import Response
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from .models import CustomUser, BankTransferRequest, InvestTransferRequest, WithdrawalsRequestToAdmin, Transaction, PhoneChangeRequest
 from .models import ActiveSaverInterview, InfluencerApplication, TopSaverRecognition
 from .utils import approve_quicksave_credit, approve_quickinvest_credit, process_scheduled_withdrawal
@@ -25,6 +25,42 @@ class CanApproveRequests(BasePermission):
     def has_permission(self, request, view):
         user = request.user
         return bool(user.is_authenticated and user.is_active and user.is_staff and user.email.lower() in REQUEST_APPROVERS)
+
+
+# CX and Engagement staff work the "people" requests - Top Saver and Active
+# Saver stories (they take the interviews, see top_saver_views._interview_team)
+# and nudge unfinished ambassador / influencer applications. Money, KYC and
+# phone-change requests, application decisions and the applicant CSV stay
+# with REQUEST_APPROVERS.
+STORY_TEAM_DEPARTMENTS = ("CX", "Engagement")
+STORY_TEAM_KINDS = ("top_saver", "active_saver", "ambassador", "influencer_portal")
+
+
+def is_story_team(user):
+    from .models import Employee
+    return bool(user.is_authenticated and user.is_active and user.is_staff and Employee.objects.filter(
+        email__iexact=user.email, is_active=True, department__in=STORY_TEAM_DEPARTMENTS).exists())
+
+
+class CanViewRequests(BasePermission):
+    """Approvers see everything; the story team only STORY_TEAM_KINDS (each
+    view narrows further with team_only())."""
+    def has_permission(self, request, view):
+        return CanApproveRequests().has_permission(request, view) or is_story_team(request.user)
+
+
+def team_only(request):
+    """True when this caller is story team rather than an approver."""
+    return not CanApproveRequests().has_permission(request, None)
+
+
+def team_view(results, counts):
+    """What the story team sees: their kinds' counts, and no application
+    decisions (an approver labels, sends, approves or rejects)."""
+    for item in results:
+        if item.get("kind") in APPLICATION_KINDS:
+            item["actions"] = []
+    return results, {kind: counts.get(kind, 0) for kind in STORY_TEAM_KINDS}
 
 
 MODELS = {"influencer": InfluencerApplication,"top_saver": TopSaverRecognition, "active_saver": ActiveSaverInterview, "phone_change": PhoneChangeRequest, "quicksave": BankTransferRequest, "quickinvest": InvestTransferRequest, "kyc": CustomUser, "withdrawal": WithdrawalsRequestToAdmin}
@@ -327,11 +363,21 @@ def ambassador_list(request, scope, sort, offset, programme="ambassador"):
 
 
 @api_view(["GET"])
-@permission_classes([CanApproveRequests])
+@permission_classes([CanViewRequests])
 def requests_list(request):
     kind = request.query_params.get("kind", "quicksave")
     if kind not in MODELS and kind != "all" and kind not in APPLICATION_KINDS:
         raise ValidationError("Invalid request type.")
+    team = team_only(request)
+    if team and kind not in STORY_TEAM_KINDS:
+        raise PermissionDenied("Your team can open Top Saver, Active Saver, Ambassador and Influencer requests.")
+    response = _requests_list(request, kind)
+    if team:
+        response.data["results"], response.data["counts"] = team_view(response.data["results"], response.data["counts"])
+    return response
+
+
+def _requests_list(request, kind):
     try:
         offset = max(0, int(request.query_params.get("offset", 0)))
     except ValueError:
@@ -422,7 +468,7 @@ def requests_list(request):
 
 
 @api_view(["POST"])
-@permission_classes([CanApproveRequests])
+@permission_classes([CanViewRequests])
 def remind_application_drafts(request, programme):
     """Send one controlled reminder to every eligible unfinished intake draft.
 
@@ -467,8 +513,11 @@ class ActionMessages:
 
 
 @api_view(["POST"])
-@permission_classes([CanApproveRequests])
+@permission_classes([CanViewRequests])
 def request_action(request, kind, pk):
+    if team_only(request) and not (kind in ("top_saver", "active_saver")
+                                   or (kind in APPLICATION_KINDS and request.data.get("action") == "remind")):
+        raise PermissionDenied("Only Tolulope and Janet can do that.")
     if kind == "top_saver":
         from .top_saver_views import top_saver_follow_up
         with transaction.atomic():

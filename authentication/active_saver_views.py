@@ -286,7 +286,7 @@ def _alert_team(interview, kind, title, line, details=""):
             "Their answers are in the MyFund app: Admin → Requests → Active Saver.")
     for admin in _interview_team():
         screen_params = ({"screen": "AdminRequestsTab", "params": {"kind": "active_saver"}}
-                         if admin.email.lower() in REQUEST_APPROVERS else None)
+                         if admin.email.lower() in REQUEST_APPROVERS or admin.is_staff else None)
         try:
             send_push_notification(
                 admin, title=title, message=summary, notif_type="ADMIN_ALERT",

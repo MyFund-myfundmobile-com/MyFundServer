@@ -51,3 +51,19 @@ class StartAlertTests(TestCase):
         screens = self.started(f"/api/active-saver/interview/?token={_token(interview)}", active_push, email,
                                "ACTIVE_SAVER_STARTED")
         self.assertEqual(screens, {"active_saver"})
+
+    def test_cx_staff_alerted_with_link_to_their_chip(self, _top_push, active_push, email):
+        from authentication.models import Employee
+        cx = CustomUser.objects.create_user(email="cx@x.com", password="x", phone_number="08037009999", is_staff=True)
+        Employee.objects.create(name="CX", email="cx@x.com", monthly_amount=1, department="CX")
+        interview = ActiveSaverInterview.objects.create(user=self.saver, month=10, year=2026, streak_months=4)
+        self.started(f"/api/active-saver/interview/?token={_token(interview)}", active_push, email, "ACTIVE_SAVER_STARTED")
+        mine = [c for c in active_push.call_args_list if c.args[0].pk == cx.pk]
+        self.assertEqual(mine[0].kwargs["data"]["deep_link"]["screen_params"]["params"], {"kind": "active_saver"})
+
+    def test_top_saver_submitted_alerts_team(self, top_push, _active_push, email):
+        from authentication.top_saver_views import notify_submitted
+        rec = TopSaverRecognition.objects.create(user=self.saver, month=10, year=2026, rank=2)
+        notify_submitted(rec)
+        pushed = {c.args[0].email for c in top_push.call_args_list if c.kwargs["data"]["type"] == "TOP_SAVER_INTERVIEW_SUBMITTED"}
+        self.assertEqual(pushed, self.founders)
