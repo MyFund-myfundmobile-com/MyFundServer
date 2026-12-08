@@ -1,0 +1,84 @@
+from datetime import date
+from decimal import Decimal
+from unittest.mock import patch
+
+from django.test import TestCase
+from rest_framework.test import APIClient
+
+from .models import CustomUser, OperatingExpense, PayrollEntry, PayrollRun, Transaction
+
+URL = "/api/admin/finance-report/"
+TODAY = date(2026, 3, 15)
+
+
+@patch("authentication.finance_report.timezone.localdate", return_value=TODAY)
+class FinanceReportTests(TestCase):
+    def setUp(self):
+        self.founder = CustomUser.objects.create_user(
+            email="company@myfundmobile.com", password="x", phone_number="08030000001", first_name="F", last_name="O", is_staff=True)
+        self.staff = CustomUser.objects.create_user(
+            email="staff@x.com", password="x", phone_number="08030000002", first_name="S", last_name="T", is_staff=True)
+        saver = CustomUser.objects.create_user(email="s@x.com", password="x", phone_number="08030000003", first_name="Ada", last_name="B")
+        CustomUser.objects.filter(pk=saver.pk).update(savings=Decimal("365000"), investment=Decimal("0"))
+
+        def tx(day, **kw):
+            t = Transaction.objects.create(user=saver, status="confirmed", **kw)
+            Transaction.objects.filter(pk=t.pk).update(date=f"{day}T10:00:00Z")
+
+        tx("2026-01-10", transaction_type="debit", amount=Decimal("10000"), service_charge=Decimal("500"),
+           description="Withdrawal to Bank")
+        tx("2026-02-05", transaction_type="credit", amount=Decimal("20000"), description="February Stipend")
+        tx("2025-06-01", transaction_type="debit", amount=Decimal("1000"), service_charge=Decimal("50"),
+           description="Withdrawal to Bank")
+        OperatingExpense.objects.create(description="Koyeb", category="infrastructure",
+                                        amount=Decimal("3000"), date_incurred=date(2026, 2, 1))
+        run = PayrollRun.objects.create(month_label="Jan 2026")
+        test_run = PayrollRun.objects.create(month_label="Test", is_test=True)
+        p = PayrollEntry.objects.create(run=run, email="e@x.com", name="Emp", amount=Decimal("50000"), status="credited")
+        t = PayrollEntry.objects.create(run=test_run, email="e@x.com", amount=Decimal("999"), status="credited")
+        PayrollEntry.objects.filter(pk__in=[p.pk, t.pk]).update(created_at="2026-01-28T10:00:00Z")
+        self.client = APIClient()
+
+    def get(self, user, **params):
+        self.client.force_authenticate(user)
+        return self.client.get(URL, params)
+
+    def test_only_founders(self, _):
+        self.assertEqual(self.get(self.staff).status_code, 403)
+        self.assertEqual(self.get(self.founder).status_code, 200)
+
+    def test_year_report(self, _):
+        r = self.get(self.founder, year=2026).data
+        self.assertEqual(r["years"], [2026, 2025])
+        income = {row["key"]: row for row in r["income"]}
+        self.assertEqual(income["service"]["values"][0], "500.00")
+        self.assertEqual(income["service"]["total"], "500.00")
+        self.assertIsNone(income["service"]["values"][3])  # April is in the future
+        expenses = {row["key"]: row for row in r["expenses"]}
+        self.assertEqual(expenses["stipends"]["values"][1], "20000.00")
+        self.assertEqual(expenses["payroll"]["total"], "50000.00")  # test run excluded
+        self.assertEqual(expenses["opex_infrastructure"]["total"], "3000.00")
+        self.assertNotIn("opex_marketing", expenses)  # empty categories hidden
+        # March counts only 15 days of modelled float: 365000 * 18% / 365 * 15
+        self.assertEqual(income["float"]["values"][2], "2700.00")
+        self.assertEqual(r["months_included"], ["Jan", "Feb", "Mar"])
+        self.assertEqual(r["ledger_count"], len(r["ledger"]))
+        self.assertEqual(r["ledger"][0]["date"] >= r["ledger"][-1]["date"], True)
+        self.assertEqual(self.get(self.founder, year=2025).data["income"][0]["total"], "50.00")
+
+    def test_unknown_year(self, _):
+        self.assertEqual(self.get(self.founder, year=2019).status_code, 400)
+
+    def test_exports(self, _):
+        csv = self.get(self.founder, year=2026, export="pnl_csv")
+        self.assertEqual(csv["Content-Type"], "text/csv")
+        body = csv.content.decode("utf-8-sig")
+        self.assertIn("Service charges", body)
+        self.assertIn("Net profit", body)
+        tx = self.get(self.founder, year=2026, export="transactions_csv").content.decode("utf-8-sig")
+        self.assertIn("Withdrawal to Bank", tx)
+        self.assertIn("-20000.00", tx)
+        pdf = self.get(self.founder, year=2026, export="pdf")
+        self.assertEqual(pdf["Content-Type"], "application/pdf")
+        self.assertTrue(pdf.content.startswith(b"%PDF"))
+        self.assertEqual(self.get(self.founder, year=2026, export="xls").status_code, 400)

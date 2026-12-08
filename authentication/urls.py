@@ -5,6 +5,7 @@ from .first_savings import first_save_guide_event, first_savings_status_view
 from .groupbuy_interest import admin_groupbuy_interests, my_groupbuy_interests, register_groupbuy_interest
 from .wrapped import my_wrapped, wrapped_share_story, wrapped_share_token
 from django.urls import path, include
+from .finance_report import AdminFinanceReportView
 from .request_views import requests_list, request_action, ambassador_export_link, ambassador_export, remind_application_drafts
 from .active_saver_views import active_saver_interview, active_saver_mine, active_saver_request, active_saver_upload, my_saving_streak, saver_story_link, saver_story_prompt
 from .top_saver_views import top_saver_interview, top_saver_video, top_saver_claim, top_saver_claim_start, top_saver_stories
@@ -664,6 +665,12 @@ urlpatterns = [
         "admin/finance-metrics/",
         AdminFinanceMetricsView.as_view(),
         name="admin-finance-metrics",
+    ),
+    # Yearly P&L + ledger with PDF/CSV export (finance_report.py)
+    path(
+        "admin/finance-report/",
+        AdminFinanceReportView.as_view(),
+        name="admin-finance-report",
     ),
     # Router include kept last on purpose - see the long comment near the
     # top "Bank-related APIs" section for why.
