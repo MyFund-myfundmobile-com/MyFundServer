@@ -5,7 +5,7 @@ from unittest.mock import patch
 from django.test import TestCase
 from rest_framework.test import APIClient
 
-from .models import CustomUser, OperatingExpense, PayrollEntry, PayrollRun, Transaction
+from .models import CustomUser, OperatingExpense, OtherIncome, PayrollEntry, PayrollRun, Transaction
 
 URL = "/api/admin/finance-report/"
 TODAY = date(2026, 3, 15)
@@ -111,3 +111,38 @@ class FinanceReportTests(TestCase):
         self.assertEqual(self.get(self.founder, start="2021-01-01", end="2026-01-01").status_code, 400)
         pdf = self.get(self.founder, start="2025-01-01", end="2026-12-31", export="pdf")
         self.assertIn("2025_to_2026", pdf["Content-Disposition"])
+
+    def test_grants_are_other_income_not_revenue(self, _):
+        self.client.force_authenticate(self.founder)
+        r = self.client.post(URL + "other-income/", {"description": "MTN grant", "source": "MTN", "amount": "3000000",
+                                                    "date_received": "2026-02-10"}, format="json")
+        self.assertEqual(r.status_code, 201)
+        bad = self.client.post(URL + "other-income/", {"description": "x", "amount": "5", "date_received": "2027-01-01"},
+                               format="json")
+        self.assertEqual(bad.status_code, 400)  # future date
+        self.client.force_authenticate(self.staff)
+        self.assertEqual(self.client.post(URL + "other-income/", {}, format="json").status_code, 403)
+
+        d = self.get(self.founder, year=2026).data
+        self.assertEqual([x["key"] for x in d["income"]], ["service", "float"])  # revenue untouched
+        self.assertEqual(d["other_income"][0]["label"], "Grants")
+        self.assertEqual(d["other_income"][0]["values"][1], "3000000.00")
+        t = d["totals"]
+        self.assertEqual(t["other"], "3000000.00")
+        self.assertEqual(Decimal(t["net"]), Decimal(t["operating"]) + Decimal("3000000"))
+        feb = d["by_column"][1]
+        self.assertEqual(Decimal(feb["net"]), Decimal(feb["operating"]) + Decimal("3000000"))
+        grant = next(x for x in d["ledger"] if x.get("income_id"))
+        self.assertEqual((grant["category"], grant["description"]), ("Grant", "MTN grant - MTN"))
+        csv = self.get(self.founder, year=2026, export="pnl_csv").content.decode("utf-8-sig")
+        self.assertIn("OTHER INCOME", csv)
+        self.assertIn("Operating profit", csv)
+        self.assertEqual(self.get(self.founder, year=2026, export="pdf").status_code, 200)
+
+        # A 2022 grant extends the years you can pick.
+        OtherIncome.objects.create(description="TEF", amount=Decimal("3000000"), date_received=date(2022, 6, 1))
+        self.assertEqual(self.get(self.founder).data["years"][-1], 2022)
+
+        self.client.force_authenticate(self.founder)
+        self.assertEqual(self.client.delete(f"{URL}other-income/{grant['income_id']}/").status_code, 200)
+        self.assertEqual(self.get(self.founder, year=2026).data["totals"]["other"], "0.00")

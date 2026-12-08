@@ -4707,3 +4707,4 @@ class AmbassadorPerformanceNotificationState(models.Model):
 from .statement_models import SavingsStatement  # noqa: E402,F401
 from .direct_debit_models import BankMandate  # noqa: E402,F401
 from .exec_interest_models import ExecutiveInterest  # noqa: E402,F401
+from .other_income_models import OtherIncome  # noqa: E402,F401

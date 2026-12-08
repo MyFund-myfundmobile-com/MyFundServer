@@ -25,14 +25,14 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from .finance_metrics import money
-from .models import CustomUser, OperatingExpense, PayrollEntry, Transaction
+from .models import CustomUser, OperatingExpense, OtherIncome, PayrollEntry, Transaction
 
 ALLOWED_EMAILS = {
     "tolulopeahmed@gmail.com",
     "janet.adegbenro@gmail.com",
     "company@myfundmobile.com",
 }
-FIRST_YEAR = 2023  # MyFund launched in 2023; older years have no data.
+FIRST_YEAR = 2020  # nothing before this; real data starts 2022 (TEF grant)
 FULL_MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August",
                "September", "October", "November", "December"]
 MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
@@ -42,6 +42,7 @@ MYFUND_RATE = Decimal("0.18")  # assumed yield on pooled balances (finance_metri
 SAVINGS_USER_RATE = Decimal("0.13")
 INVESTMENT_USER_RATE = Decimal("0.20")
 EXPENSE_CATEGORIES = dict(OperatingExpense.CATEGORY_CHOICES)
+OTHER_CATEGORIES = {"grant": "Grants", "prize": "Prizes & awards", "other": "Other income"}
 MODELLED_NOTE = (
     "Float income and ROI owed to users are modelled on current pooled balances "
     "(18%/yr earned, 13% savings and 20% investment owed). Everything else is "
@@ -55,8 +56,10 @@ def can_view(user):
 
 def available_years(today=None):
     today = today or timezone.localdate()
-    first = Transaction.objects.aggregate(first=Min("date"))["first"]
-    start = max(FIRST_YEAR, first.year) if first else today.year
+    firsts = [Transaction.objects.aggregate(f=Min("date"))["f"],
+              OtherIncome.objects.aggregate(f=Min("date_received"))["f"]]
+    firsts = [f.year for f in firsts if f]
+    start = max(FIRST_YEAR, min(firsts)) if firsts else today.year
     return list(range(today.year, start - 1, -1))  # newest first
 
 
@@ -83,6 +86,10 @@ def _payroll(start, end):
     return PayrollEntry.objects.filter(
         status="credited", created_at__date__gte=start, created_at__date__lte=end
     ).exclude(run__is_test=True)
+
+
+def _other_income(start, end):
+    return OtherIncome.objects.filter(date_received__gte=start, date_received__lte=end)
 
 
 def _expenses(start, end):
@@ -142,10 +149,12 @@ def build_report(start, end, today=None):
     payroll = by_month(_payroll(start, end), "created_at", "amount")
     stipends = by_month(_stipends(start, end), "date", "amount")
     opex = by_month(_expenses(start, end), "date_incurred", "amount", extra=("category",))
+    other = by_month(_other_income(start, end), "date_received", "amount", extra=("category",))
 
     # Per-month values; None for months that haven't started yet.
     lines = {k: [] for k in ["service", "float", "roi", "payroll", "stipends"]}
     lines.update({f"opex_{c}": [] for c in EXPENSE_CATEGORIES})
+    lines.update({f"other_{c}": [] for c in OTHER_CATEGORIES})
     for i, (_, _, ms, me) in enumerate(months):
         if ms > today:
             for v in lines.values():
@@ -159,6 +168,8 @@ def build_report(start, end, today=None):
         lines["stipends"].append(money(stipends.get(i)))
         for c in EXPENSE_CATEGORIES:
             lines[f"opex_{c}"].append(money(opex.get((i, c))))
+        for c in OTHER_CATEGORIES:
+            lines[f"other_{c}"].append(money(other.get((i, c))))
 
     # Groups of month indexes: the statement's columns, and quarters.
     if len(months) <= 12:
@@ -181,6 +192,7 @@ def build_report(start, end, today=None):
         "roi": ("ROI owed to users (modelled)", "expense", True), "payroll": ("Payroll", "expense", False),
         "stipends": ("Ambassador stipends", "expense", False),
         **{f"opex_{c}": (label, "expense", False) for c, label in EXPENSE_CATEGORIES.items()},
+        **{f"other_{c}": (label, "other", False) for c, label in OTHER_CATEGORIES.items()},
     }
 
     def row(key):
@@ -194,24 +206,28 @@ def build_report(start, end, today=None):
     expenses = [row(k) for k in ["roi", "payroll", "stipends"] + [f"opex_{c}" for c in EXPENSE_CATEGORIES]]
     # Hide empty operating-expense categories so the statement stays short.
     expenses = [r for r in expenses if not r["key"].startswith("opex_") or Decimal(r["total"]) != 0]
+    # Grants etc. sit below operating profit, never inside revenue.
+    other_income = [r for r in (row(f"other_{c}") for c in OTHER_CATEGORIES) if Decimal(r["total"]) != 0]
     inc_keys = [r["key"] for r in income]
     exp_keys = [r["key"] for r in expenses]
+    oth_keys = [r["key"] for r in other_income]
 
     def summary(label, idxs):
         def tot(keys, recorded_only=False):
             vals = [fold(lines[k], idxs) for k in keys if not (recorded_only and labels[k][2])]
             vals = [v for v in vals if v is not None]
             return money(sum(vals, Decimal("0"))) if vals else None
-        inc, exp = tot(inc_keys), tot(exp_keys)
+        inc, exp, oth = tot(inc_keys), tot(exp_keys), tot(oth_keys) or money(None)
         if inc is None:
             return None  # hasn't happened yet
-        return {"label": label, "income": str(inc), "expenses": str(exp), "net": str(money(inc - exp)),
-                "actual_net": str(money((tot(inc_keys, True) or 0) - (tot(exp_keys, True) or 0)))}
+        return {"label": label, "income": str(inc), "expenses": str(exp), "operating": str(money(inc - exp)),
+                "other": str(oth), "net": str(money(inc - exp + oth)),
+                "actual_net": str(money((tot(inc_keys, True) or 0) - (tot(exp_keys, True) or 0) + oth))}
 
     everything = range(len(months))
-    total = summary("Total", everything) or {"income": "0.00", "expenses": "0.00", "net": "0.00",
-                                              "actual_net": "0.00"}
-    total_income, net = Decimal(total["income"]), Decimal(total["net"])
+    total = summary("Total", everything) or {"income": "0.00", "expenses": "0.00", "operating": "0.00",
+                                              "other": "0.00", "net": "0.00", "actual_net": "0.00"}
+    total_income, operating = Decimal(total["income"]), Decimal(total["operating"])
     actual_income = sum((Decimal(r["total"]) for r in income if not r["modelled"]), Decimal("0"))
     actual_expenses = sum((Decimal(r["total"]) for r in expenses if not r["modelled"]), Decimal("0"))
     return {
@@ -225,11 +241,15 @@ def build_report(start, end, today=None):
         "by_quarter": [summary(label, idxs) for label, idxs in q_groups.items()],
         "income": income,
         "expenses": expenses,
+        "other_income": other_income,
         "totals": {
             "income": total["income"],
             "expenses": total["expenses"],
+            "operating": total["operating"],
+            "other": total["other"],
             "net": total["net"],
-            "margin": str(money(net / total_income * 100) if total_income else Decimal("0.00")),
+            # Operating margin: grants excluded so it reflects the business.
+            "margin": str(money(operating / total_income * 100) if total_income else Decimal("0.00")),
             "actual_income": str(money(actual_income)),
             "actual_expenses": str(money(actual_expenses)),
             "actual_net": total["actual_net"],
@@ -255,6 +275,10 @@ def build_ledger(start, end):
         rows.append({"id": f"st-{s.id}", "date": s.date.date(), "type": "expense", "category": "Ambassador stipend",
                      "description": f"{s.description}{' - ' + who if who else ''}", "amount": money(s.amount),
                      "_tx": s})
+    for o in _other_income(start, end):
+        rows.append({"id": f"oi-{o.id}", "income_id": o.id, "date": o.date_received, "type": "income",
+                     "category": dict(OtherIncome.CATEGORY_CHOICES).get(o.category, "Other income"),
+                     "description": f"{o.description}{' - ' + o.source if o.source else ''}", "amount": money(o.amount)})
     for e in _expenses(start, end):
         rows.append({"id": f"ox-{e.id}", "expense_id": e.id, "date": e.date_incurred, "type": "expense",
                      "category": EXPENSE_CATEGORIES.get(e.category, e.category), "description": e.description,
@@ -272,20 +296,27 @@ def _naira(value):
     return f"-NGN {abs(v):,.2f}" if v < 0 else f"NGN {v:,.2f}"  # PDF fonts lack the naira glyph
 
 
+def _summary_rows(report):
+    """(label, key) pairs for the statement's subtotal lines, in order."""
+    return [("Total revenue", "income"), ("Total expenses", "expenses"), ("Operating profit", "operating"),
+            ("Other income (grants etc.)", "other"), ("Net profit", "net"), ("Net profit (recorded only)", "actual_net")]
+
+
 def pnl_csv(report):
     out = io.StringIO()
     w = csv.writer(out)
     w.writerow([f"MyFund Profit & Loss {report['label']}"])
     w.writerow(["Line"] + report["columns"] + ["Total"])
-    for title, rows in (("INCOME", report["income"]), ("EXPENSES", report["expenses"])):
+    sections = [("REVENUE", report["income"]), ("EXPENSES", report["expenses"])]
+    if report["other_income"]:
+        sections.append(("OTHER INCOME (below operating profit)", report["other_income"]))
+    for title, rows in sections:
         w.writerow([title])
         for r in rows:
             w.writerow([r["label"]] + [v if v is not None else "" for v in r["values"]] + [r["total"]])
-    w.writerow(["Total income", *[m["income"] if m else "" for m in report["by_column"]], report["totals"]["income"]])
-    w.writerow(["Total expenses", *[m["expenses"] if m else "" for m in report["by_column"]], report["totals"]["expenses"]])
-    w.writerow(["Net profit", *[m["net"] if m else "" for m in report["by_column"]], report["totals"]["net"]])
-    w.writerow(["Net profit (recorded only)", *[m["actual_net"] if m else "" for m in report["by_column"]],
-                report["totals"]["actual_net"]])
+    w.writerow([])
+    for label, key in _summary_rows(report):
+        w.writerow([label, *[m[key] if m else "" for m in report["by_column"]], report["totals"][key]])
     w.writerow([])
     w.writerow([report["note"]])
     return out.getvalue()
@@ -326,8 +357,8 @@ def report_pdf(report, ledger):
         Spacer(1, 4 * mm),
     ]
     summary = Table([
-        ["Income", "Expenses", "Net profit", "Margin", "Net (recorded only)"],
-        [_naira(t["income"]), _naira(t["expenses"]), _naira(t["net"]), f"{t['margin']}%", _naira(t["actual_net"])],
+        ["Revenue", "Expenses", "Operating profit", "Grants & other", "Net profit"],
+        [_naira(t["income"]), _naira(t["expenses"]), _naira(t["operating"]), _naira(t["other"]), _naira(t["net"])],
     ], hAlign="LEFT")
     summary.setStyle(TableStyle([
         ("FONTSIZE", (0, 0), (-1, 0), 8), ("TEXTCOLOR", (0, 0), (-1, 0), colors.grey),
@@ -343,15 +374,23 @@ def report_pdf(report, ledger):
         ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"), ("FONTNAME", (-1, 1), (-1, -1), "Helvetica-Bold"),
         ("LINEBELOW", (0, 0), (-1, -1), 0.25, colors.HexColor("#DDDDDD")),
     ]
-    for title, rows, total_key in (("INCOME", report["income"], "income"),
-                                   ("EXPENSES", report["expenses"], "expenses")):
+    sections = [("REVENUE", report["income"], "Total revenue", "income"),
+                ("EXPENSES", report["expenses"], "Total expenses", "expenses")]
+    if report["other_income"]:
+        sections.append(("OTHER INCOME", report["other_income"], "Total other income", "other"))
+    for title, rows, total_label, total_key in sections:
         style += [("BACKGROUND", (0, len(data)), (-1, len(data)), light),
                   ("FONTNAME", (0, len(data)), (0, len(data)), "Helvetica-Bold")]
         data.append([title] + [""] * (len(report["columns"]) + 1))
         for r in rows:
             data.append([r["label"], *[n(v) for v in r["values"]], n(r["total"])])
         style.append(("FONTNAME", (0, len(data)), (-1, len(data)), "Helvetica-Bold"))
-        data.append([f"Total {total_key}", *[n(m[total_key]) if m else "" for m in report["by_column"]], n(t[total_key])])
+        data.append([total_label, *[n(m[total_key]) if m else "" for m in report["by_column"]], n(t[total_key])])
+        if total_key == "expenses":  # operating profit sits between expenses and other income
+            style += [("FONTNAME", (0, len(data)), (-1, len(data)), "Helvetica-Bold"),
+                      ("LINEABOVE", (0, len(data)), (-1, len(data)), 0.75, purple)]
+            data.append(["Operating profit", *[n(m["operating"]) if m else "" for m in report["by_column"]],
+                         n(t["operating"])])
     style += [("FONTNAME", (0, len(data)), (-1, len(data)), "Helvetica-Bold"),
               ("LINEABOVE", (0, len(data)), (-1, len(data)), 1, purple)]
     data.append(["Net profit", *[n(m["net"]) if m else "" for m in report["by_column"]], n(t["net"])])
@@ -442,3 +481,43 @@ def _download(content, filename, content_type):
     resp = HttpResponse(content, content_type=content_type)
     resp["Content-Disposition"] = f'attachment; filename="{filename}"'
     return resp
+
+
+class AdminOtherIncomeView(APIView):
+    """POST admin/finance-report/other-income/ {description, source, category,
+    amount, date_received, notes} logs a grant/prize/other income line."""
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        if not can_view(request.user):
+            return Response({"detail": "Permission denied"}, status=403)
+        d = request.data
+        try:
+            amount = Decimal(str(d.get("amount")))
+            received = date.fromisoformat(str(d.get("date_received")))
+        except Exception:
+            return Response({"error": "Enter a valid amount and a date as YYYY-MM-DD."}, status=400)
+        description = (d.get("description") or "").strip()
+        category = d.get("category") or "grant"
+        if not description or amount <= 0 or category not in dict(OtherIncome.CATEGORY_CHOICES):
+            return Response({"error": "Enter a description, a category and an amount above zero."}, status=400)
+        if received > timezone.localdate():
+            return Response({"error": "The date can't be in the future."}, status=400)
+        item = OtherIncome.objects.create(
+            description=description[:200], source=(d.get("source") or "").strip()[:120], category=category,
+            amount=money(amount), date_received=received, notes=(d.get("notes") or "").strip(),
+            added_by=request.user,
+        )
+        return Response({"id": item.id}, status=201)
+
+
+class AdminOtherIncomeDeleteView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def delete(self, request, income_id):
+        if not can_view(request.user):
+            return Response({"detail": "Permission denied"}, status=403)
+        deleted, _ = OtherIncome.objects.filter(pk=income_id).delete()
+        if not deleted:
+            return Response({"error": "Not found."}, status=404)
+        return Response({"success": True})
