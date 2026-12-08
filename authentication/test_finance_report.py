@@ -61,7 +61,11 @@ class FinanceReportTests(TestCase):
         self.assertNotIn("opex_marketing", expenses)  # empty categories hidden
         # March counts only 15 days of modelled float: 365000 * 18% / 365 * 15
         self.assertEqual(income["float"]["values"][2], "2700.00")
-        self.assertEqual(r["months_included"], ["Jan", "Feb", "Mar"])
+        self.assertEqual(r["label"], "2026")
+        self.assertEqual(r["columns"][:2], ["Jan", "Feb"])
+        self.assertEqual([c["label"] for c in r["by_column"] if c], ["Jan", "Feb", "Mar"])
+        self.assertEqual([q["label"] for q in r["by_quarter"] if q], ["Q1 2026"])  # Q2-Q4 still ahead
+        self.assertTrue(r["to_date"])
         self.assertEqual(r["ledger_count"], len(r["ledger"]))
         by_cat = {row["category"]: row for row in r["ledger"]}
         self.assertEqual(by_cat["Service charge"]["transaction"]["user_email"], "s@x.com")
@@ -87,3 +91,23 @@ class FinanceReportTests(TestCase):
         self.assertEqual(pdf["Content-Type"], "application/pdf")
         self.assertTrue(pdf.content.startswith(b"%PDF"))
         self.assertEqual(self.get(self.founder, year=2026, export="xls").status_code, 400)
+
+    def test_custom_ranges(self, _):
+        r = self.get(self.founder, start="2025-01-01", end="2026-12-31").data
+        self.assertEqual(r["label"], "2025 - 2026")
+        self.assertEqual(r["column_unit"], "year")
+        self.assertEqual(r["columns"], ["2025", "2026"])
+        service = r["income"][0]
+        self.assertEqual(service["values"], ["50.00", "500.00"])
+        self.assertEqual(service["total"], "550.00")
+        self.assertEqual(r["by_quarter"][1]["label"], "Q2 2025")
+
+        q = self.get(self.founder, start="2026-01-01", end="2026-03-31").data
+        self.assertEqual((q["label"], q["columns"]), ("Q1 2026", ["Jan", "Feb", "Mar"]))
+        m = self.get(self.founder, start="2026-02-01", end="2026-02-28").data
+        self.assertEqual(m["label"], "February 2026")
+        self.assertEqual(m["expenses"][2]["total"], "20000.00")  # the February stipend
+        self.assertEqual(self.get(self.founder, start="2026-03-01", end="2026-01-01").status_code, 400)
+        self.assertEqual(self.get(self.founder, start="2021-01-01", end="2026-01-01").status_code, 400)
+        pdf = self.get(self.founder, start="2025-01-01", end="2026-12-31", export="pdf")
+        self.assertIn("2025_to_2026", pdf["Content-Disposition"])

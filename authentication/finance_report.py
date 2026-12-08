@@ -1,6 +1,7 @@
-"""Founders-only yearly finance report for the admin app (Wave-style).
+"""Founders-only finance report for the admin app (Wave-style).
 
-One year at a time: a Profit & Loss with a column per month, plus the actual
+Any period (year, quarter, month or a custom range): a Profit & Loss with a
+column per month (or per year for ranges over 12 months), plus the actual
 ledger behind it (service charges in; payroll, stipends and logged operating
 expenses out). Exports the same data as JSON (app), CSV (P&L or transactions)
 and PDF.
@@ -32,6 +33,8 @@ ALLOWED_EMAILS = {
     "company@myfundmobile.com",
 }
 FIRST_YEAR = 2023  # MyFund launched in 2023; older years have no data.
+FULL_MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August",
+               "September", "October", "November", "December"]
 MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 LEDGER_PREVIEW = 300  # rows sent to the app; CSV/PDF carry every row
 
@@ -63,10 +66,6 @@ def _month_range(year, month):
     return start, end
 
 
-def _sum(qs, field):
-    return money(qs.aggregate(t=Coalesce(Sum(field), Decimal("0.00")))["t"])
-
-
 def _service_charges(start, end):
     return Transaction.objects.filter(
         status="confirmed", service_charge__gt=0, date__date__gte=start, date__date__lte=end
@@ -90,114 +89,158 @@ def _expenses(start, end):
     return OperatingExpense.objects.filter(date_incurred__gte=start, date_incurred__lte=end)
 
 
-def build_report(year, today=None):
-    """P&L rows (12 monthly values + total) and totals for one calendar year."""
+def period_label(start, end):
+    """'2026', '2024 - 2026', 'Q1 2026', 'May 2026', else the exact dates."""
+    full_years = start.month == 1 and start.day == 1 and end.month == 12 and end.day == 31
+    if full_years:
+        return str(start.year) if start.year == end.year else f"{start.year} - {end.year}"
+    if start.day == 1 and start.year == end.year and end == _month_range(end.year, end.month)[1]:
+        if start.month == end.month:
+            return f"{FULL_MONTHS[start.month - 1]} {start.year}"
+        if (start.month - 1) % 3 == 0 and end.month == start.month + 2:
+            return f"Q{(start.month - 1) // 3 + 1} {start.year}"
+    return f"{start:%-d %b %Y} - {end:%-d %b %Y}"
+
+
+def _months(start, end):
+    """Every calendar month touching start..end as (year, month, first, last),
+    clipped to the range."""
+    out, y, m = [], start.year, start.month
+    while (y, m) <= (end.year, end.month):
+        ms, me = _month_range(y, m)
+        out.append((y, m, max(ms, start), min(me, end)))
+        y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+    return out
+
+
+def build_report(start, end, today=None):
+    """P&L for start..end. Worked out per month, then rolled up into columns
+    (months for up to 12 months, else years) and into quarters."""
     today = today or timezone.localdate()
     balances = CustomUser.objects.filter(is_deleted=False, is_active=True).aggregate(
         s=Coalesce(Sum("savings"), Decimal("0.00")), i=Coalesce(Sum("investment"), Decimal("0.00"))
     )
     savings, investment = money(balances["s"]), money(balances["i"])
+    months = _months(start, end)
+    index = {(y, m): i for i, (y, m, _, _) in enumerate(months)}
 
-    # One grouped query per source (not per month) keeps this fast on the
-    # remote DB: {month_number: total}.
-    y_start, y_end = date(year, 1, 1), date(year, 12, 31)
-
+    # One grouped query per source keeps this fast on the remote DB:
+    # {month_index: total} (or {(month_index, category): total}).
     def by_month(qs, date_field, amount_field, extra=()):
         grouped = (qs.annotate(m=TruncMonth(date_field)).values("m", *extra)
                    .annotate(t=Sum(amount_field)).values_list("m", *extra, "t"))
         out = {}
         for m, *rest in grouped:
-            key = (m.month, *rest[:-1]) if extra else m.month
+            i = index.get((m.year, m.month))
+            if i is None:
+                continue
+            key = (i, *rest[:-1]) if extra else i
             out[key] = out.get(key, Decimal("0")) + (rest[-1] or Decimal("0"))
         return out
 
-    service = by_month(_service_charges(y_start, y_end), "date", "service_charge")
-    payroll = by_month(_payroll(y_start, y_end), "created_at", "amount")
-    stipends = by_month(_stipends(y_start, y_end), "date", "amount")
-    opex = by_month(_expenses(y_start, y_end), "date_incurred", "amount", extra=("category",))
+    service = by_month(_service_charges(start, end), "date", "service_charge")
+    payroll = by_month(_payroll(start, end), "created_at", "amount")
+    stipends = by_month(_stipends(start, end), "date", "amount")
+    opex = by_month(_expenses(start, end), "date_incurred", "amount", extra=("category",))
 
+    # Per-month values; None for months that haven't started yet.
     lines = {k: [] for k in ["service", "float", "roi", "payroll", "stipends"]}
     lines.update({f"opex_{c}": [] for c in EXPENSE_CATEGORIES})
-    months_included = []
-    for m in range(1, 13):
-        start, end = _month_range(year, m)
-        if start > today:  # future month: nothing to report yet
+    for i, (_, _, ms, me) in enumerate(months):
+        if ms > today:
             for v in lines.values():
                 v.append(None)
             continue
-        months_included.append(MONTHS[m - 1])
-        days = Decimal((min(end, today) - start).days + 1)
-        lines["service"].append(money(service.get(m)))
+        days = Decimal((min(me, today) - ms).days + 1)
+        lines["service"].append(money(service.get(i)))
         lines["float"].append(money((savings + investment) * MYFUND_RATE / 365 * days))
         lines["roi"].append(money((savings * SAVINGS_USER_RATE + investment * INVESTMENT_USER_RATE) / 365 * days))
-        lines["payroll"].append(money(payroll.get(m)))
-        lines["stipends"].append(money(stipends.get(m)))
+        lines["payroll"].append(money(payroll.get(i)))
+        lines["stipends"].append(money(stipends.get(i)))
         for c in EXPENSE_CATEGORIES:
-            lines[f"opex_{c}"].append(money(opex.get((m, c))))
+            lines[f"opex_{c}"].append(money(opex.get((i, c))))
 
-    def row(key, label, section, modelled=False):
-        values = lines[key]
-        return {
-            "key": key, "label": label, "section": section, "modelled": modelled,
-            "values": [None if v is None else str(v) for v in values],
-            "total": str(money(sum((v for v in values if v is not None), Decimal("0")))),
-        }
+    # Groups of month indexes: the statement's columns, and quarters.
+    if len(months) <= 12:
+        same_year = start.year == end.year
+        col_groups = [(MONTHS[m - 1] if same_year else f"{MONTHS[m - 1]} {str(y)[2:]}", [i])
+                      for i, (y, m, _, _) in enumerate(months)]
+    else:
+        col_groups = [(str(y), [i for i, mo in enumerate(months) if mo[0] == y])
+                      for y in range(start.year, end.year + 1)]
+    q_groups = {}
+    for i, (y, m, _, _) in enumerate(months):
+        q_groups.setdefault(f"Q{(m - 1) // 3 + 1} {y}", []).append(i)
 
-    income = [
-        row("service", "Service charges", "income"),
-        row("float", "Float income (modelled)", "income", modelled=True),
-    ]
-    expenses = [
-        row("roi", "ROI owed to users (modelled)", "expense", modelled=True),
-        row("payroll", "Payroll", "expense"),
-        row("stipends", "Ambassador stipends", "expense"),
-    ] + [row(f"opex_{c}", label, "expense") for c, label in EXPENSE_CATEGORIES.items()]
+    def fold(values, idxs):
+        vals = [values[i] for i in idxs if values[i] is not None]
+        return money(sum(vals, Decimal("0"))) if vals else None
+
+    labels = {
+        "service": ("Service charges", "income", False), "float": ("Float income (modelled)", "income", True),
+        "roi": ("ROI owed to users (modelled)", "expense", True), "payroll": ("Payroll", "expense", False),
+        "stipends": ("Ambassador stipends", "expense", False),
+        **{f"opex_{c}": (label, "expense", False) for c, label in EXPENSE_CATEGORIES.items()},
+    }
+
+    def row(key):
+        label, section, modelled = labels[key]
+        values = [fold(lines[key], idxs) for _, idxs in col_groups]
+        return {"key": key, "label": label, "section": section, "modelled": modelled,
+                "values": [None if v is None else str(v) for v in values],
+                "total": str(fold(lines[key], range(len(months))) or money(None))}
+
+    income = [row("service"), row("float")]
+    expenses = [row(k) for k in ["roi", "payroll", "stipends"] + [f"opex_{c}" for c in EXPENSE_CATEGORIES]]
     # Hide empty operating-expense categories so the statement stays short.
     expenses = [r for r in expenses if not r["key"].startswith("opex_") or Decimal(r["total"]) != 0]
+    inc_keys = [r["key"] for r in income]
+    exp_keys = [r["key"] for r in expenses]
 
-    def column_sum(rows, i):
-        vals = [r["values"][i] for r in rows]
-        return None if vals and vals[0] is None else money(sum((Decimal(v) for v in vals if v), Decimal("0")))
+    def summary(label, idxs):
+        def tot(keys, recorded_only=False):
+            vals = [fold(lines[k], idxs) for k in keys if not (recorded_only and labels[k][2])]
+            vals = [v for v in vals if v is not None]
+            return money(sum(vals, Decimal("0"))) if vals else None
+        inc, exp = tot(inc_keys), tot(exp_keys)
+        if inc is None:
+            return None  # hasn't happened yet
+        return {"label": label, "income": str(inc), "expenses": str(exp), "net": str(money(inc - exp)),
+                "actual_net": str(money((tot(inc_keys, True) or 0) - (tot(exp_keys, True) or 0)))}
 
-    monthly = []
-    for i in range(12):
-        inc, exp = column_sum(income, i), column_sum(expenses, i)
-        actual_inc = column_sum([r for r in income if not r["modelled"]], i)
-        actual_exp = column_sum([r for r in expenses if not r["modelled"]], i)
-        monthly.append(None if inc is None else {
-            "month": MONTHS[i], "income": str(inc), "expenses": str(exp), "net": str(money(inc - exp)),
-            "actual_net": str(money(actual_inc - actual_exp)),
-        })
-
-    total_income = money(sum((Decimal(r["total"]) for r in income), Decimal("0")))
-    total_expenses = money(sum((Decimal(r["total"]) for r in expenses), Decimal("0")))
-    actual_income = money(sum((Decimal(r["total"]) for r in income if not r["modelled"]), Decimal("0")))
-    actual_expenses = money(sum((Decimal(r["total"]) for r in expenses if not r["modelled"]), Decimal("0")))
-    net = money(total_income - total_expenses)
+    everything = range(len(months))
+    total = summary("Total", everything) or {"income": "0.00", "expenses": "0.00", "net": "0.00",
+                                              "actual_net": "0.00"}
+    total_income, net = Decimal(total["income"]), Decimal(total["net"])
+    actual_income = sum((Decimal(r["total"]) for r in income if not r["modelled"]), Decimal("0"))
+    actual_expenses = sum((Decimal(r["total"]) for r in expenses if not r["modelled"]), Decimal("0"))
     return {
-        "year": year,
-        "months": MONTHS,
-        "months_included": months_included,
+        "label": period_label(start, end),
+        "start": start.isoformat(),
+        "end": end.isoformat(),
+        "to_date": end >= today,
+        "columns": [label for label, _ in col_groups],
+        "column_unit": "month" if len(months) <= 12 else "year",
+        "by_column": [summary(label, idxs) for label, idxs in col_groups],
+        "by_quarter": [summary(label, idxs) for label, idxs in q_groups.items()],
         "income": income,
         "expenses": expenses,
-        "monthly": monthly,
         "totals": {
-            "income": str(total_income),
-            "expenses": str(total_expenses),
-            "net": str(net),
+            "income": total["income"],
+            "expenses": total["expenses"],
+            "net": total["net"],
             "margin": str(money(net / total_income * 100) if total_income else Decimal("0.00")),
-            "actual_income": str(actual_income),
-            "actual_expenses": str(actual_expenses),
-            "actual_net": str(money(actual_income - actual_expenses)),
+            "actual_income": str(money(actual_income)),
+            "actual_expenses": str(money(actual_expenses)),
+            "actual_net": total["actual_net"],
         },
         "balances": {"savings": str(savings), "investment": str(investment)},
         "note": MODELLED_NOTE,
     }
 
 
-def build_ledger(year):
+def build_ledger(start, end):
     """Every recorded money movement behind the P&L (the app's Ledger tab), newest first."""
-    start, end = date(year, 1, 1), date(year, 12, 31)
     rows = []
     for t in _service_charges(start, end).select_related("user"):
         rows.append({"id": f"sc-{t.id}", "date": t.date.date(), "type": "income", "category": "Service charge",
@@ -232,16 +275,16 @@ def _naira(value):
 def pnl_csv(report):
     out = io.StringIO()
     w = csv.writer(out)
-    w.writerow([f"MyFund Profit & Loss {report['year']}"])
-    w.writerow(["Line"] + report["months"] + ["Total"])
+    w.writerow([f"MyFund Profit & Loss {report['label']}"])
+    w.writerow(["Line"] + report["columns"] + ["Total"])
     for title, rows in (("INCOME", report["income"]), ("EXPENSES", report["expenses"])):
         w.writerow([title])
         for r in rows:
             w.writerow([r["label"]] + [v if v is not None else "" for v in r["values"]] + [r["total"]])
-    w.writerow(["Total income", *[m["income"] if m else "" for m in report["monthly"]], report["totals"]["income"]])
-    w.writerow(["Total expenses", *[m["expenses"] if m else "" for m in report["monthly"]], report["totals"]["expenses"]])
-    w.writerow(["Net profit", *[m["net"] if m else "" for m in report["monthly"]], report["totals"]["net"]])
-    w.writerow(["Net profit (recorded only)", *[m["actual_net"] if m else "" for m in report["monthly"]],
+    w.writerow(["Total income", *[m["income"] if m else "" for m in report["by_column"]], report["totals"]["income"]])
+    w.writerow(["Total expenses", *[m["expenses"] if m else "" for m in report["by_column"]], report["totals"]["expenses"]])
+    w.writerow(["Net profit", *[m["net"] if m else "" for m in report["by_column"]], report["totals"]["net"]])
+    w.writerow(["Net profit (recorded only)", *[m["actual_net"] if m else "" for m in report["by_column"]],
                 report["totals"]["actual_net"]])
     w.writerow([])
     w.writerow([report["note"]])
@@ -271,14 +314,14 @@ def report_pdf(report, ledger):
     buf = io.BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=landscape(A4), leftMargin=12 * mm, rightMargin=12 * mm,
                             topMargin=12 * mm, bottomMargin=12 * mm,
-                            title=f"MyFund Profit & Loss {report['year']}", author="MyFund")
+                            title=f"MyFund Profit & Loss {report['label']}", author="MyFund")
 
     def n(v):  # whole naira keeps 14 columns readable
         return "" if v is None else (f"({abs(Decimal(v)):,.0f})" if Decimal(v) < 0 else f"{Decimal(v):,.0f}")
 
     t = report["totals"]
     story = [
-        Paragraph(f"<font color='#4C28BC'><b>MyFund</b></font> · Profit &amp; Loss · {report['year']}", styles["Title"]),
+        Paragraph(f"<font color='#4C28BC'><b>MyFund</b></font> · Profit &amp; Loss · {report['label']}", styles["Title"]),
         Paragraph(f"Vcorp Systems Limited · generated {timezone.localdate():%d %b %Y} · amounts in naira", small),
         Spacer(1, 4 * mm),
     ]
@@ -293,7 +336,7 @@ def report_pdf(report, ledger):
     ]))
     story += [summary, Spacer(1, 5 * mm)]
 
-    data = [["", *report["months"], "Total"]]
+    data = [["", *report["columns"], "Total"]]
     style = [
         ("FONTSIZE", (0, 0), (-1, -1), 7), ("ALIGN", (1, 0), (-1, -1), "RIGHT"),
         ("BACKGROUND", (0, 0), (-1, 0), purple), ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
@@ -304,21 +347,22 @@ def report_pdf(report, ledger):
                                    ("EXPENSES", report["expenses"], "expenses")):
         style += [("BACKGROUND", (0, len(data)), (-1, len(data)), light),
                   ("FONTNAME", (0, len(data)), (0, len(data)), "Helvetica-Bold")]
-        data.append([title] + [""] * 13)
+        data.append([title] + [""] * (len(report["columns"]) + 1))
         for r in rows:
             data.append([r["label"], *[n(v) for v in r["values"]], n(r["total"])])
         style.append(("FONTNAME", (0, len(data)), (-1, len(data)), "Helvetica-Bold"))
-        data.append([f"Total {total_key}", *[n(m[total_key]) if m else "" for m in report["monthly"]], n(t[total_key])])
+        data.append([f"Total {total_key}", *[n(m[total_key]) if m else "" for m in report["by_column"]], n(t[total_key])])
     style += [("FONTNAME", (0, len(data)), (-1, len(data)), "Helvetica-Bold"),
               ("LINEABOVE", (0, len(data)), (-1, len(data)), 1, purple)]
-    data.append(["Net profit", *[n(m["net"]) if m else "" for m in report["monthly"]], n(t["net"])])
-    data.append(["Net (recorded only)", *[n(m["actual_net"]) if m else "" for m in report["monthly"]], n(t["actual_net"])])
-    table = Table(data, colWidths=[46 * mm] + [16 * mm] * 12 + [20 * mm], repeatRows=1)
+    data.append(["Net profit", *[n(m["net"]) if m else "" for m in report["by_column"]], n(t["net"])])
+    data.append(["Net (recorded only)", *[n(m["actual_net"]) if m else "" for m in report["by_column"]], n(t["actual_net"])])
+    ncol = len(report["columns"])
+    table = Table(data, colWidths=[46 * mm] + [min(30, 207 / ncol) * mm] * ncol + [22 * mm], repeatRows=1)
     table.setStyle(TableStyle(style))
     story += [table, Spacer(1, 3 * mm), Paragraph(report["note"] + " Brackets are negative.", small)]
 
     if ledger:
-        story += [PageBreak(), Paragraph(f"Ledger · {report['year']} ({len(ledger)})", styles["Heading2"])]
+        story += [PageBreak(), Paragraph(f"Ledger · {report['label']} ({len(ledger)})", styles["Heading2"])]
         rows = [["Date", "Type", "Category", "Description", "Amount"]]
         for r in ledger:
             amount = r["amount"] if r["type"] == "income" else -r["amount"]
@@ -337,34 +381,44 @@ def report_pdf(report, ledger):
 
 
 class AdminFinanceReportView(APIView):
-    """GET admin/finance-report/?year=2026[&export=pdf|pnl_csv|transactions_csv]"""
+    """GET admin/finance-report/?start=2024-01-01&end=2026-12-31 (or ?year=2026)
+    [&export=pdf|pnl_csv|transactions_csv]. No params = the current year."""
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
         if not can_view(request.user):
             return Response({"detail": "Permission denied"}, status=403)
-        years = available_years()
+        today = timezone.localdate()
+        years = available_years(today)
+        q = request.query_params
         try:
-            year = int(request.query_params.get("year") or years[0])
-        except ValueError:
-            return Response({"detail": "year must be a number"}, status=400)
-        if year not in years:
-            return Response({"detail": f"No data for {year}", "years": years}, status=400)
+            if q.get("start") or q.get("end"):
+                start, end = date.fromisoformat(q["start"]), date.fromisoformat(q["end"])
+            else:
+                year = int(q.get("year") or years[0])
+                start, end = date(year, 1, 1), date(year, 12, 31)
+        except (KeyError, ValueError):
+            return Response({"detail": "Use start and end as YYYY-MM-DD, or year=YYYY"}, status=400)
+        if start > end or start.year < years[-1] or end.year > years[0]:
+            return Response({"detail": f"Pick a period between {years[-1]} and {years[0]}", "years": years},
+                            status=400)
 
-        export = request.query_params.get("export")
+        export = q.get("export")
+        slug = period_label(start, end).replace(" - ", "_to_").replace(" ", "_")
         if export == "transactions_csv":
-            return _download(ledger_csv(build_ledger(year)), f"MyFund_Ledger_{year}.csv", "text/csv")
-        report = build_report(year)
+            return _download(ledger_csv(build_ledger(start, end)), f"MyFund_Ledger_{slug}.csv", "text/csv")
+        report = build_report(start, end, today)
         if export == "pnl_csv":
-            return _download(pnl_csv(report), f"MyFund_Profit_and_Loss_{year}.csv", "text/csv")
+            return _download(pnl_csv(report), f"MyFund_Profit_and_Loss_{slug}.csv", "text/csv")
         if export == "pdf":
-            return _download(report_pdf(report, build_ledger(year)), f"MyFund_Finance_Report_{year}.pdf",
+            return _download(report_pdf(report, build_ledger(start, end)), f"MyFund_Finance_Report_{slug}.pdf",
                              "application/pdf")
         if export:
             return Response({"detail": "export must be pdf, pnl_csv or transactions_csv"}, status=400)
 
-        ledger = build_ledger(year)
+        ledger = build_ledger(start, end)
         report["years"] = years
+        report["today"] = today.isoformat()
         report["ledger_count"] = len(ledger)
         report["ledger"] = [_ledger_json(r) for r in ledger[:LEDGER_PREVIEW]]
         return Response(report)
