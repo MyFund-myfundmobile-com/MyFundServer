@@ -634,3 +634,47 @@ class BrevoDailyUsageTest(TestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertFalse(response.data["available"])
         self.assertNotIn("Brevo is unavailable", response.data["error"])
+
+
+class CampaignBatchReconnectTest(TestCase):
+    """
+    The managed Postgres drops long-lived connections during a slow batch
+    (2026-12-09 and 2026-12-10). An email Brevo has accepted must still be
+    counted as sent, and the batch must carry on instead of crashing.
+    """
+
+    def setUp(self):
+        self.staff = _make_user("campaignstaff9@example.com", "97000000099", is_staff=True)
+        self.campaign = EmailCampaign.objects.create(
+            subject="Bulk", body_html="<p>Hi</p>", created_by=self.staff,
+            recipient_emails=["a@example.com", "b@example.com", "c@example.com"],
+            total_recipients=3, status="in_progress", is_sending=True,
+        )
+
+    def test_dropped_connection_after_send_is_retried_and_counted(self):
+        from django.db import InterfaceError
+        from django.db.models.query import QuerySet
+        from .tasks import send_email_campaign_batch_task
+
+        real_update = QuerySet.update
+        drops = {"left": 1}
+
+        def flaky_update(qs, **kwargs):
+            if "sent_count" in kwargs and drops["left"]:
+                drops["left"] -= 1
+                raise InterfaceError("connection already closed")
+            return real_update(qs, **kwargs)
+
+        with patch("authentication.utils.personalize_email_payload",
+                   side_effect=lambda e, s, b, template=None: {"to": e, "subject": s, "html_message": b}), \
+             patch("authentication.services.brevo_service.send_email_via_brevo") as send, \
+             patch("authentication.tasks.time.sleep"), \
+             patch.object(QuerySet, "update", autospec=True, side_effect=flaky_update):
+            send_email_campaign_batch_task.apply(args=[self.campaign.id, self.campaign.recipient_emails])
+
+        self.campaign.refresh_from_db()
+        self.assertEqual(send.call_count, 3)
+        self.assertEqual(self.campaign.sent_count, 3)
+        self.assertEqual(self.campaign.failed_count, 0)
+        self.assertFalse(self.campaign.is_sending)
+        self.assertEqual(self.campaign.status, "completed")

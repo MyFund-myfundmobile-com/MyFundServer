@@ -1469,6 +1469,26 @@ def send_bulk_email_task(self, emails, from_email, batch_size=None, delay_second
     }
 
 
+
+def _with_db_reconnect(fn, attempts=4):
+    """
+    Runs a small database call, reconnecting if the managed Postgres has
+    dropped the connection (SSL EOF / "connection already closed"), which
+    it does during a long, slow campaign batch. A drop almost always means
+    the statement never reached the server, so it is simply run again.
+    """
+    from django.db import connection, InterfaceError, OperationalError
+
+    for attempt in range(attempts):
+        try:
+            return fn()
+        except (InterfaceError, OperationalError):
+            if attempt == attempts - 1:
+                raise
+            logger.warning("Campaign batch: database connection dropped, reconnecting")
+            connection.close()
+            time.sleep(2 * (attempt + 1))
+
 @shared_task(bind=True, queue="email_queue")
 def send_email_campaign_batch_task(
     self, campaign_id, recipient_emails, from_email=None, is_first_batch=False, is_extra_batch=False
@@ -1548,7 +1568,9 @@ def send_email_campaign_batch_task(
 
     for email in recipient_emails:
         try:
-            payload = personalize_email_payload(email, subject, body, template=email_template)
+            payload = _with_db_reconnect(
+                lambda: personalize_email_payload(email, subject, body, template=email_template)
+            )
             send_email_via_brevo(
                 to_email=payload["to"],
                 subject=payload["subject"],
@@ -1557,22 +1579,34 @@ def send_email_campaign_batch_task(
                 reply_to=CAMPAIGN_REPLY_TO,
                 tags=campaign_tags,
             )
+        except Exception as e:
+            failed_this_call += 1
+            failed_emails_this_call.append(email)
+            _with_db_reconnect(
+                lambda: EmailCampaign.objects.filter(pk=campaign_id).update(failed_count=F("failed_count") + 1)
+            )
+            logger.error(f"❌ Campaign {campaign_id}: failed for {email}: {e}")
+        else:
+            # Brevo has accepted it, so it must be counted as sent even if
+            # the database drops right now - kept outside the try above so
+            # a lost connection can't turn a delivered email into a
+            # "failure" (or crash the batch) and leave the count one short,
+            # as happened on 2026-12-09 and 2026-12-10.
             sent_this_call += 1
-            EmailCampaign.objects.filter(pk=campaign_id).update(sent_count=F("sent_count") + 1)
+            _with_db_reconnect(
+                lambda: EmailCampaign.objects.filter(pk=campaign_id).update(sent_count=F("sent_count") + 1)
+            )
             # Drives the cooling-off suppression in segments.py's
             # classify_recruitment_segments - a single "last sent"
             # timestamp per user rather than a full per-campaign log,
             # since cooling-off only ever needs to know how recently, not
             # a full history.
-            CustomUser.objects.filter(email__iexact=email).update(
-                last_campaign_email_sent_at=timezone.now()
+            _with_db_reconnect(
+                lambda: CustomUser.objects.filter(email__iexact=email).update(
+                    last_campaign_email_sent_at=timezone.now()
+                )
             )
             logger.info(f"✅ Campaign {campaign_id}: sent to {email}")
-        except Exception as e:
-            failed_this_call += 1
-            failed_emails_this_call.append(email)
-            EmailCampaign.objects.filter(pk=campaign_id).update(failed_count=F("failed_count") + 1)
-            logger.error(f"❌ Campaign {campaign_id}: failed for {email}: {e}")
 
         time.sleep(SECONDS_BETWEEN_SENDS)
 
@@ -1580,7 +1614,7 @@ def send_email_campaign_batch_task(
     # read-then-write only touches fields that genuinely need it
     # (failed_emails is a JSON list, status/extra_sent_today need the
     # now-current totals to decide).
-    campaign.refresh_from_db()
+    _with_db_reconnect(campaign.refresh_from_db)
     if failed_emails_this_call:
         campaign.failed_emails = list(campaign.failed_emails) + failed_emails_this_call
     if is_extra_batch:
@@ -1591,7 +1625,7 @@ def send_email_campaign_batch_task(
     # send_next_email_campaign_batch/send_extra_email_campaign_batch from
     # dispatching an overlapping batch while this one was still running.
     campaign.is_sending = False
-    campaign.save()
+    _with_db_reconnect(campaign.save)
 
     if is_first_batch and campaign.sent_count > 0:
         # Just a reusable copy for "resend as new" from the templates
