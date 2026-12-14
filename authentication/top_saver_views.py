@@ -19,6 +19,7 @@ from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
 from .models import CustomUser, Employee, TopSaverRecognition
+from .leaderboard_privacy import public_alias
 from .utils import send_push_notification
 
 logger = logging.getLogger(__name__)
@@ -95,6 +96,8 @@ def _serialize(recognition):
     return {
         "id": recognition.pk, "name": user.full_name or user.first_name or "Top Saver",
         "first_name": user.first_name or "", "email": user.email,
+        # Chose a nickname on Top Savers: ask before naming them anywhere public.
+        "leaderboard_private": user.leaderboard_private,
         "month": recognition.month, "year": recognition.year,
         "rank": recognition.rank, "status": recognition.status, "first_time_winner": recognition.first_time_winner,
         "shirt_size": recognition.shirt_size, "delivery_address": recognition.delivery_address,
@@ -591,6 +594,9 @@ def _public_photo(raw):
     return None
 
 
+STORIES_CACHE_KEY = "topsaver:stories:v4"
+
+
 def _public_name(user):
     last = (user.last_name or "").strip()
     return f"{(user.first_name or '').strip()} {last[:1] + '.' if last else ''}".strip() or "A MyFund saver"
@@ -605,7 +611,7 @@ def top_saver_stories(request):
     from django.core.cache import cache
     from .models import TopSaverHistory
 
-    cached = cache.get("topsaver:stories:v3")
+    cached = cache.get(STORIES_CACHE_KEY)
     if cached:
         return Response(cached)
     stories = []
@@ -616,6 +622,8 @@ def top_saver_stories(request):
         quote = str(answers.get("word_for_others") or "").strip()
         if answers.get("feature_consent") is not True or not quote:
             continue
+        if rec.user.leaderboard_private:
+            continue  # Private on the leaderboard: never named in public.
         photo = _public_photo(rec.user.profile_picture) or ""
         if rec.photo_path:
             photo = private_url(rec.photo_path) or photo
@@ -637,11 +645,17 @@ def top_saver_stories(request):
         if len(seen) >= 3 and key not in seen:
             break
         seen.add(key)
-        # Same profile photo the in-app Top Savers board already shows.
-        winners.append({"name": _public_name(row.user), "rank": row.rank,
-                        "month": datetime.date(row.year, row.month, 1).strftime("%B %Y"),
-                        "photo": _public_photo(row.user.profile_picture)})
+        # Same name and photo the in-app Top Savers board shows: a private
+        # saver's nickname and animal avatar, never their name.
+        month_label = datetime.date(row.year, row.month, 1).strftime("%B %Y")
+        if row.user.leaderboard_private and row.user.leaderboard_alias_token:
+            nickname, avatar = public_alias(row.user)
+            winners.append({"name": nickname, "rank": row.rank, "month": month_label,
+                            "photo": None, "anonymous": True, "avatar": avatar})
+        else:
+            winners.append({"name": _public_name(row.user), "rank": row.rank, "month": month_label,
+                            "photo": _public_photo(row.user.profile_picture)})
     data = {"stories": stories, "recent_winners": winners,
             "total_top_savers": TopSaverHistory.objects.filter(rank__lte=3).values("user").distinct().count()}
-    cache.set("topsaver:stories:v3", data, 600)
+    cache.set(STORIES_CACHE_KEY, data, 600)
     return Response(data)

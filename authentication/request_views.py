@@ -124,6 +124,7 @@ def serialize(obj, kind, request):
         responses = [{"label": q["label"], "value": f"{answers[q['key']]} / 5" if q["type"] == "rating" else str(answers[q["key"]])}
                      for q in QUESTIONS if q["key"] in answers]
         data.update(rank=obj.rank, month=obj.month, year=obj.year, first_time_winner=obj.first_time_winner,
+                    leaderboard_private=obj.user.leaderboard_private,
                     shirt_size=obj.shirt_size, delivery_address=obj.delivery_address, delivery_phone=obj.delivery_phone,
                     delivery_cost_acknowledged=obj.delivery_cost_acknowledged, responses=responses,
                     video=bool(obj.video_path), video_url=private_url(obj.video_path), photo_url=private_url(obj.photo_path),

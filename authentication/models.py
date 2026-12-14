@@ -121,6 +121,11 @@ class CustomUser(AbstractBaseUser, PermissionsMixin):
     reset_token = models.CharField(max_length=64, null=True, blank=True)
     reset_token_expires = models.DateTimeField(null=True, blank=True)
     profile_picture = models.CharField(max_length=1000, null=True, blank=True)
+    # db_default: the live server keeps creating users while it runs older code.
+    leaderboard_private = models.BooleanField(default=False, db_default=False)
+    leaderboard_alias_token = models.UUIDField(null=True, blank=True, unique=True, editable=False)
+    # Username a private saver picked for Top Savers (else a generated name).
+    leaderboard_username = models.CharField(max_length=20, null=True, blank=True, unique=True)
     is_confirmed = models.BooleanField(default=False)
     referral_reward_confirmed_at = models.DateTimeField(null=True, blank=True)
     # Set when this referral's savings dropped below the ambassador

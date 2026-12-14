@@ -16,6 +16,7 @@ from .ambassador_leaders import leader_hub, leader_message
 from .direct_debit import direct_debit_overview, direct_debit_autosave, direct_debit_mandate_status, direct_debit_cancel_mandate, direct_debit_quicksave, direct_debit_quicksave_status
 from .foya import foya_today, foya_event, foya_admin, foya_admin_positions
 from . import views
+from .leaderboard_privacy import leaderboard_privacy
 from django.conf import settings
 from django.conf.urls.static import static
 from django.urls import re_path
@@ -334,6 +335,7 @@ urlpatterns = [
     ),
     # Top savers
     path("top-savers/", views.get_top_savers, name="top_savers"),
+    path("top-savers/privacy/", leaderboard_privacy, name="top_savers_privacy"),
     path(
         "top-savers/<int:month>/<int:year>/",
         views.get_past_top_savers,

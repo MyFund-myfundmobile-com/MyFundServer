@@ -30,6 +30,7 @@ from django.shortcuts import render, redirect
 from django.core.exceptions import ObjectDoesNotExist
 from django.utils import timezone
 from authentication.models import CustomUser, AmbassadorAttendanceSubmission
+from .leaderboard_privacy import leaderboard_identity
 from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.authentication import JWTAuthentication
 from .serializers import UserProfileUpdateSerializer
@@ -7860,7 +7861,7 @@ def get_top_savers(request):
         )
 
     top_savers = (
-        TopSaverHistory.objects.filter(month=current_month, year=current_year)
+        TopSaverHistory.objects.filter(month=current_month, year=current_year, user__isnull=False)
         .select_related("user")
         .order_by("rank")[:50]
     )
@@ -7908,11 +7909,7 @@ def get_top_savers(request):
         {
             "top_savers": [
                 {
-                    "id": tsh.user.id,
-                    "first_name": tsh.user.first_name or "",
-                    "email": tsh.user.email or "",
-                    "profile_picture": tsh.user.profile_picture or "",
-                    "kyc_status": tsh.user.kyc_status,
+                    **leaderboard_identity(tsh.user, request.user),
                     "amount": float(tsh.total_savings),
                     "percentage": (
                         round((tsh.total_savings / top_amount) * 100, 1)
@@ -7940,7 +7937,7 @@ def get_top_savers(request):
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
 def get_past_top_savers(request, month, year):
-    top_savers = TopSaverHistory.objects.filter(month=month, year=year).order_by("rank")
+    top_savers = TopSaverHistory.objects.filter(month=month, year=year, user__isnull=False).select_related("user").order_by("rank")
 
     if not top_savers.exists():
         return Response(
@@ -7950,9 +7947,7 @@ def get_past_top_savers(request, month, year):
 
     past_top_savers = [
         {
-            "id": saver.user.id,
-            "first_name": saver.user.first_name,
-            "profile_picture": saver.user.profile_picture,
+            **{key: value for key, value in leaderboard_identity(saver.user, request.user).items() if key not in ("email", "kyc_status")},
             "total_savings": float(saver.total_savings),
             "rank": saver.rank,
         }
