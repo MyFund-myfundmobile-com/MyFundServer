@@ -12,7 +12,7 @@ from dateutil.relativedelta import relativedelta
 from rest_framework import status
 from rest_framework.test import APIClient
 
-from .models import CustomUser, Transaction, Employee
+from .models import CustomUser, Transaction, Employee, TemporaryAdminAccess
 
 
 def _set_date_joined(user, when):
@@ -41,6 +41,42 @@ class AdminUsersPermissionTest(TestCase):
 
         response = self.client.get(reverse("admin_all_users_list"))
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_active_temporary_lookup_grant_can_read_but_cannot_edit(self):
+        TemporaryAdminAccess.objects.create(
+            user=self.regular_user,
+            access_type=TemporaryAdminAccess.USERS_LOOKUP,
+            expires_at=timezone.now() + relativedelta(hours=1),
+        )
+        self.client.force_authenticate(user=self.regular_user)
+
+        self.assertEqual(
+            self.client.get(reverse("admin_all_users_list")).status_code,
+            status.HTTP_200_OK,
+        )
+        self.assertEqual(
+            self.client.get(reverse("admin_user_detail", args=[self.target_user.id])).status_code,
+            status.HTTP_200_OK,
+        )
+        self.assertEqual(
+            self.client.post(
+                reverse("admin_update_user_status", args=[self.target_user.id]),
+                {"field": "is_ambassador", "value": True}, format="json",
+            ).status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+    def test_expired_temporary_lookup_grant_is_rejected(self):
+        TemporaryAdminAccess.objects.create(
+            user=self.regular_user,
+            access_type=TemporaryAdminAccess.USERS_LOOKUP,
+            expires_at=timezone.now() - relativedelta(seconds=1),
+        )
+        self.client.force_authenticate(user=self.regular_user)
+        self.assertEqual(
+            self.client.get(reverse("admin_all_users_list")).status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
 
         response = self.client.get(
             reverse("admin_user_detail", args=[self.target_user.id])

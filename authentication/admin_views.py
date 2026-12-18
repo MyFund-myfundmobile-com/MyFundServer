@@ -4,6 +4,7 @@ import logging
 
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAdminUser, IsAuthenticated
+from .permissions import CanLookupUsers
 from rest_framework.response import Response
 from django.db.models import Sum, Count, Q, F, Case, When, IntegerField, FloatField,ExpressionWrapper, DecimalField, IntegerField, Prefetch, Case, When, Value
 from django.utils import timezone
@@ -1235,7 +1236,7 @@ def list_ambassador_cohorts(request):
 
 
 @api_view(['GET'])
-@permission_classes([IsAdminUser])
+@permission_classes([CanLookupUsers])
 def all_users_list(request):
     """
     GET /api/admin/users/list?page=1&limit=50&search=john
@@ -1427,7 +1428,7 @@ def admin_user_export_csv(request):
 
 
 @api_view(['GET'])
-@permission_classes([IsAdminUser])
+@permission_classes([CanLookupUsers])
 def admin_user_detail(request, user_id):
     """
     GET /api/admin/users/<user_id>/

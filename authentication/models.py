@@ -4616,6 +4616,43 @@ class Employee(models.Model):
         return f"{self.name} ({self.email})"
 
 
+class TemporaryAdminAccess(models.Model):
+    """A time-bound, least-privilege admin grant.
+
+    This deliberately does not use ``CustomUser.is_staff``: that flag grants
+    access to the whole admin API.  New scopes should be added explicitly,
+    rather than treating this as a generic staff-role substitute.
+    """
+
+    USERS_LOOKUP = "users_lookup"
+    ACCESS_CHOICES = [(USERS_LOOKUP, "Users lookup (read-only)")]
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="temporary_admin_accesses",
+    )
+    access_type = models.CharField(max_length=40, choices=ACCESS_CHOICES)
+    expires_at = models.DateTimeField(db_index=True)
+    granted_at = models.DateTimeField(auto_now_add=True)
+    granted_by = models.EmailField(blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["user", "access_type"],
+                name="one_temporary_admin_access_per_scope",
+            )
+        ]
+
+    @property
+    def is_active(self):
+        return self.expires_at > timezone.now()
+
+    def __str__(self):
+        return f"{self.user.email} — {self.access_type} until {self.expires_at:%Y-%m-%d %H:%M %Z}"
+
+
 class PayrollRun(models.Model):
     month_label = models.CharField(max_length=50)
     reason = models.CharField(max_length=100, default="MyFund Allowance")

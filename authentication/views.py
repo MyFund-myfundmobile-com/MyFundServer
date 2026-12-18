@@ -2458,10 +2458,19 @@ def get_user_profile(request):
         # Which staff team (if any) this person is on - the app uses it to
         # show the right admin view and weekly report form, so a new team
         # member needs only their Employee row + is_staff, no app release.
-        from .models import Employee
+        from .models import Employee, TemporaryAdminAccess
         employee = Employee.objects.filter(email__iexact=user.email, is_active=True).first()
         profile_data["staff_team"] = (
             {"department": employee.department, "is_staff": user.is_staff} if employee else None
+        )
+        lookup_access = TemporaryAdminAccess.objects.filter(
+            user=user,
+            access_type=TemporaryAdminAccess.USERS_LOOKUP,
+            expires_at__gt=timezone.now(),
+        ).order_by("-expires_at").first()
+        profile_data["admin_access"] = (
+            {"scope": lookup_access.access_type, "expires_at": lookup_access.expires_at}
+            if lookup_access else None
         )
         # Cohort leaders (Lead, Co-Lead, ...) - shows their Leader Hub entry.
         from .ambassador_leaders import profile_payload
