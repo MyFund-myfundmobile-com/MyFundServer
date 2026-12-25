@@ -2600,3 +2600,42 @@ def send_first_savings_reminders_task():
     sent = send_first_savings_reminders()
     logger.info(f"First-savings reminders sent: {sent}")
     return sent
+
+
+@shared_task(queue="default")
+def broadcast_push_task(title, message, data_type, exclude_user_ids=None):
+    """
+    One-off push to every active, non-banned, non-deleted user (e.g. the
+    New Year 2027 greeting, scheduled as a one-off clocked beat entry).
+    Each user is isolated in its own try so one bad row or a dropped DB
+    connection can't stop the run; it is independent of the quarterly
+    dividend payout and touches no wallets.
+    """
+    from django.db import close_old_connections
+    from .models import CustomUser
+    from .utils import send_push_notification
+
+    exclude_user_ids = set(exclude_user_ids or [])
+    ids = list(
+        CustomUser.objects.filter(is_active=True, is_banned=False, is_deleted=False)
+        .order_by("id")
+        .values_list("id", flat=True)
+    )
+    users_done = devices = errors = 0
+    for uid in ids:
+        if uid in exclude_user_ids:
+            continue
+        try:
+            user = CustomUser.objects.get(id=uid)
+            r = send_push_notification(
+                user=user, title=title, message=message, data={"type": data_type}
+            )
+            devices += (r or {}).get("sent", 0)
+            users_done += 1
+        except Exception as e:
+            errors += 1
+            logger.warning(f"broadcast_push_task: user {uid} failed: {e}")
+            close_old_connections()
+    result = f"broadcast_push_task {data_type}: users={users_done} devices={devices} errors={errors}"
+    logger.info(result)
+    return result
