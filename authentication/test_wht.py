@@ -90,3 +90,19 @@ class ReleaseQuarterlyRoiWhtTest(TestCase):
         apply_withholding_tax(test_mode=False)
         user.refresh_from_db()
         self.assertEqual(user.wallet, Decimal("900.00"))
+
+    @patch("authentication.utils.send_push_notification", create=True)
+    def test_push_and_email_show_gross_wht_and_net(self, push, _push_mod, email):
+        make_user("msg@example.com", Decimal("0.00"))
+        release_quarterly_roi(test_mode=False)
+        msg = push.call_args.kwargs["message"]
+        self.assertIn("₦1,000.00", msg)
+        self.assertIn("₦100.00", msg)
+        self.assertIn("₦900.00", msg)
+        data = push.call_args.kwargs["data"]
+        self.assertEqual(data["amount"], 900.0)
+        self.assertEqual(data["gross_amount"], 1000.0)
+        self.assertEqual(data["wht"], 100.0)
+        body = email.call_args.kwargs["message"]
+        self.assertIn("Less 10% Withholding Tax (WHT):</b> -₦100.00", body)
+        self.assertIn("Amount credited to your wallet:</b> ₦900.00", body)

@@ -715,7 +715,10 @@ def release_quarterly_roi(test_mode=True):
                 # apply_withholding_tax).
                 # No push/email for WHT - it shows as its own wallet
                 # transaction in the user's history.
-                charge_wht_for_user(user_id, total_payout, QUARTER_LABEL)
+                wht_charged, _, _ = charge_wht_for_user(
+                    user_id, total_payout, QUARTER_LABEL
+                )
+                net_payout = total_payout - wht_charged
 
                 # 3. Mark ROI records as paid
                 ROITransaction.objects.filter(
@@ -729,14 +732,16 @@ def release_quarterly_roi(test_mode=True):
                 user=user,
                 title=f"🎉 {QUARTER_LABEL} Dividends Paid!",
                 message=(
-                    f"Congratulations {user.first_name}, ₦{total_payout:,.2f} has been added to "
-                    f"your wallet as dividends for {QUARTER_LABEL}! "
-                    f"(Savings: ₦{savings_roi:,.2f}, Investment: ₦{investment_roi:,.2f}). "
-                    f"Keep growing your funds for better ROI by the next payout by {NEXT_PAYOUT_LABEL}."
+                    f"Congratulations {user.first_name}, your {QUARTER_LABEL} dividends of "
+                    f"₦{total_payout:,.2f} have been paid. After 10% WHT "
+                    f"(₦{wht_charged:,.2f}), ₦{net_payout:,.2f} is now in your wallet. "
+                    f"Keep growing your funds for a bigger payout in {NEXT_PAYOUT_LABEL}."
                 ),
                 data={
                     "type": "QUARTERLY_PAYOUT",
-                    "amount": float(total_payout),
+                    "amount": float(net_payout),
+                    "gross_amount": float(total_payout),
+                    "wht": float(wht_charged),
                     "period": QUARTER_LABEL,
                 },
             )
@@ -745,9 +750,13 @@ def release_quarterly_roi(test_mode=True):
             email_body = (
                 f"Hi {user.first_name},<br><br>"
                 f"Your quarterly ROI has been added to your MyFund Wallet as dividends for <b>{QUARTER_LABEL}</b>.<br><br>"
-                f"<b>Total ROI credited:</b> ₦{total_payout:,.2f}<br>"
                 f"<b>Savings ROI:</b> ₦{savings_roi:,.2f}<br>"
-                f"<b>Investment ROI:</b> ₦{investment_roi:,.2f}<br><br>"
+                f"<b>Investment ROI:</b> ₦{investment_roi:,.2f}<br>"
+                f"<b>Total dividends:</b> ₦{total_payout:,.2f}<br>"
+                f"<b>Less 10% Withholding Tax (WHT):</b> -₦{wht_charged:,.2f}<br>"
+                f"<b>Amount credited to your wallet:</b> ₦{net_payout:,.2f}<br><br>"
+                f"WHT is deducted as required by Nigerian tax law. "
+                f"It appears as a separate entry in your transaction history.<br><br>"
                 f"This payout covers your earnings for {QUARTER_LABEL}.<br><br>"
                 f"The next payout will be in {NEXT_PAYOUT_LABEL}. Keep growing your funds.<br><br>"
                 f"Thank you for using MyFund.<br><br>"
