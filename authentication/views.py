@@ -2469,6 +2469,8 @@ def get_user_profile(request):
         # Shareholder dashboard entry (Shareholder row, or a founder previewing it).
         from .shareholder_views import can_view as can_view_shareholder
         profile_data["shareholder_access"] = can_view_shareholder(user)
+        profile_data["halal_mode"] = user.halal_mode
+        profile_data["halal_mode_since"] = user.halal_mode_since
         return Response(profile_data, status=status.HTTP_200_OK)
 
     except Exception as e:

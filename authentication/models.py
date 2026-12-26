@@ -123,6 +123,10 @@ class CustomUser(AbstractBaseUser, PermissionsMixin):
     profile_picture = models.CharField(max_length=1000, null=True, blank=True)
     # db_default: the live server keeps creating users while it runs older code.
     leaderboard_private = models.BooleanField(default=False, db_default=False)
+    # Halal mode (PiggyVest-style "interest off"): no daily dividend accrues
+    # on savings or investment while on. Profit-share for halal users comes later.
+    halal_mode = models.BooleanField(default=False, db_default=False)
+    halal_mode_since = models.DateTimeField(null=True, blank=True)
     leaderboard_alias_token = models.UUIDField(null=True, blank=True, unique=True, editable=False)
     # Username a private saver picked for Top Savers (else a generated name).
     leaderboard_username = models.CharField(max_length=20, null=True, blank=True, unique=True)
@@ -717,6 +721,12 @@ class CustomUser(AbstractBaseUser, PermissionsMixin):
 
         if date is None:
             date = timezone.now().date()
+
+        if self.halal_mode:
+            # Interest-free: the day's balances are still snapshotted by the
+            # caller (ambassador holds, streaks), but nothing accrues.
+            zero = Decimal("0.00")
+            return {"savings_roi": zero, "investment_roi": zero, "total_roi": zero}
 
         daily_savings_rate = self.get_daily_savings_roi_rate()
         daily_investment_rate = self.get_daily_investment_roi_rate()
@@ -4738,6 +4748,8 @@ from .foya_models import FoyaCampaign, FoyaPush, FoyaEvent
 from .book_models import BookReadingProgress
 # Shareholder dashboard role and published reports (board resolution, Dec 2026).
 from .shareholder_models import Shareholder, ShareholderReport, ShareholderAccessLog
+# Halal mode on/off history (see halal_mode.py).
+from .halal_models import HalalModeChange
 
 
 class AmbassadorPerformanceNotificationState(models.Model):

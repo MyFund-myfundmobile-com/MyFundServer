@@ -4337,3 +4337,14 @@ class ShareholderAccessLogAdmin(admin.ModelAdmin):
 
     def has_add_permission(self, request):
         return False
+
+
+from .halal_models import HalalModeChange  # noqa: E402
+
+
+@admin.register(HalalModeChange)
+class HalalModeChangeAdmin(admin.ModelAdmin):
+    list_display = ("user", "enabled", "created_at")
+    list_filter = ("enabled",)
+    search_fields = ("user__email",)
+    readonly_fields = ("user", "enabled", "created_at")

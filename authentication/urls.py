@@ -13,6 +13,7 @@ from .top_saver_views import top_saver_interview, top_saver_video, top_saver_cla
 from .statement_views import download_savings_statement, preview_savings_statement, verify_savings_statement
 from .exec_interest import admin_exec_interests, start_exec_interest, submit_exec_interest
 from .ambassador_leaders import leader_hub, leader_message
+from .halal_mode import halal_mode
 from .shareholder_views import shareholder_dashboard, shareholder_report_detail, shareholder_reports
 from .direct_debit import direct_debit_overview, direct_debit_autosave, direct_debit_mandate_status, direct_debit_cancel_mandate, direct_debit_quicksave, direct_debit_quicksave_status
 from .foya import foya_today, foya_event, foya_admin, foya_admin_positions
@@ -630,6 +631,7 @@ urlpatterns = [
     path("ambassador-exec/start/", start_exec_interest, name="start_exec_interest"),
     path("admin/exec-interests/", admin_exec_interests, name="admin_exec_interests"),
     path("ambassador/leader/", leader_hub, name="ambassador_leader_hub"),
+    path("halal-mode/", halal_mode, name="halal_mode"),
     path("shareholder/dashboard/", shareholder_dashboard, name="shareholder_dashboard"),
     path("shareholder/reports/", shareholder_reports, name="shareholder_reports"),
     path("shareholder/reports/<int:pk>/", shareholder_report_detail, name="shareholder_report_detail"),
