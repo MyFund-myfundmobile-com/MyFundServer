@@ -4273,3 +4273,67 @@ class ExecutiveInterestAdmin(admin.ModelAdmin):
     @admin.display(description="Photo")
     def photo_large(self, obj):
         return format_html('<a href="{0}" target="_blank"><img src="{0}?tr=w-400" style="max-width:240px;border-radius:12px"></a>', obj.photo_url) if obj.photo_url else "-"
+
+
+from .shareholder_models import Shareholder, ShareholderAccessLog, ShareholderReport  # noqa: E402
+
+
+@admin.register(Shareholder)
+class ShareholderAdmin(admin.ModelAdmin):
+    """Who can open the read-only Shareholder dashboard in the app."""
+    list_display = ("user", "is_active", "note", "granted_at")
+    list_filter = ("is_active",)
+    search_fields = ("user__email", "user__first_name", "user__last_name")
+    raw_id_fields = ("user",)
+
+
+@admin.register(ShareholderReport)
+class ShareholderReportAdmin(admin.ModelAdmin):
+    """Reports, updates and board resolutions for shareholders. Drafts stay
+    hidden; "Publish and notify" makes them visible and pushes shareholders."""
+    list_display = ("title", "category", "period_label", "status", "resolution_status", "published_at", "notified_at")
+    list_filter = ("status", "category", "resolution_status")
+    search_fields = ("title", "body", "period_label")
+    readonly_fields = ("published_at", "notified_at", "created_by", "created_at", "updated_at")
+    actions = ("publish_and_notify", "unpublish")
+
+    def save_model(self, request, obj, form, change):
+        if not obj.created_by_id:
+            obj.created_by = request.user
+        if obj.status == ShareholderReport.Status.PUBLISHED and not obj.published_at:
+            from django.utils import timezone
+            obj.published_at = timezone.now()
+        super().save_model(request, obj, form, change)
+
+    @admin.action(description="Publish and notify shareholders")
+    def publish_and_notify(self, request, queryset):
+        from django.utils import timezone
+        from .utils import send_push_notification
+
+        holders = [s.user for s in Shareholder.objects.filter(is_active=True).select_related("user")]
+        sent = 0
+        for report in queryset:
+            report.publish()
+            if report.notified_at:
+                continue
+            for user in holders:
+                send_push_notification(user=user, title=f"New shareholder {report.get_category_display().lower()}",
+                                       message=report.title, data={"type": "shareholder_report", "report_id": report.id})
+            report.notified_at = timezone.now()
+            report.save(update_fields=["notified_at"])
+            sent += 1
+        self.message_user(request, f"Published {queryset.count()}; notified {len(holders)} shareholder(s) about {sent} new report(s).")
+
+    @admin.action(description="Move back to draft (hide from shareholders)")
+    def unpublish(self, request, queryset):
+        queryset.update(status=ShareholderReport.Status.DRAFT)
+
+
+@admin.register(ShareholderAccessLog)
+class ShareholderAccessLogAdmin(admin.ModelAdmin):
+    list_display = ("user", "path", "created_at")
+    search_fields = ("user__email",)
+    readonly_fields = ("user", "path", "created_at")
+
+    def has_add_permission(self, request):
+        return False

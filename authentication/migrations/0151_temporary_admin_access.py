@@ -5,7 +5,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ("authentication", "0150_merge_leaderboard_bank_alerts"),
+        ("authentication", "0149_leaderboard_privacy"),
     ]
 
     operations = [

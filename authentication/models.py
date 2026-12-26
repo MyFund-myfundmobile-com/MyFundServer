@@ -4736,6 +4736,8 @@ from .ambassador_application_models import AmbassadorIntake, AmbassadorApplicati
 from .foya_models import FoyaCampaign, FoyaPush, FoyaEvent
 # In-app ambassador book reader progress.
 from .book_models import BookReadingProgress
+# Shareholder dashboard role and published reports (board resolution, Dec 2026).
+from .shareholder_models import Shareholder, ShareholderReport, ShareholderAccessLog
 
 
 class AmbassadorPerformanceNotificationState(models.Model):
