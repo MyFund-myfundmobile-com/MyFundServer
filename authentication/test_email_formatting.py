@@ -39,4 +39,4 @@ class ReferralEmailFormattingTest(TestCase):
         self.assertIn("<b>₦500.00 added to your wallet</b></span><br>for referring <b>Lion</b>.", message)
         self.assertIn("<br><br><b>P.S.</b> As our valued Ambassador", message)
         self.assertNotIn("\n", message)
-        self.assertNotIn("Gbajabiamila", message)  # the template already has the footer
+        self.assertNotIn("Fairview Estate", message)  # the template already has the footer
