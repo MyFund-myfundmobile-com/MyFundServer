@@ -115,7 +115,7 @@ class InterviewTests(Base):
         self.assertNotIn("live_interview_contact", res.data["recognition"]["answers"])
 
     @patch("authentication.utils.send_transactional_email", return_value={"sent": 1})
-    def test_first_save_alerts_team_once_and_submit_needs_tshirt_details(self, email, push):
+    def test_first_save_alerts_team_once_and_submit_no_longer_needs_tshirt_details(self, email, push):
         team = self._team()
         with self.captureOnCommitCallbacks(execute=True):
             self.client.patch(self.url, {"answers": {"motivation": "My sister"}}, format="json")
@@ -128,11 +128,9 @@ class InterviewTests(Base):
         push.assert_not_called()
 
         answers = {"motivation": "x", "challenges": "none", "word_for_others": "start", "live_interview": "Yes", "rating": 5}
+        # The free T-shirt is claimed in the app (MyFund merch), so the
+        # interview submits without a size or address.
         res = self.client.post(self.url, {"answers": answers}, format="json")
-        self.assertEqual(res.status_code, 400)
-        self.assertIn("T-shirt size", res.data["error"])
-        res = self.client.post(self.url, {"answers": answers, "shirt_size": "L", "delivery_address": "1 Allen Ave, Ikeja",
-                                          "delivery_phone": "08030000000", "delivery_cost_acknowledged": True}, format="json")
         self.assertEqual(res.status_code, 200, res.data)
         self.assertEqual(res.data["recognition"]["status"], "submitted")
 

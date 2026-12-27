@@ -254,15 +254,9 @@ def top_saver_interview(request):
             recognition.started_at = timezone.now()
         if request.method == "POST":
             missing = [q["label"] for q in QUESTIONS if q["required"] and q["key"] not in answers]
-            if recognition.first_time_winner:
-                if not recognition.shirt_size:
-                    missing.append("T-shirt size")
-                if not recognition.delivery_address:
-                    missing.append("delivery address")
-                if not recognition.delivery_phone:
-                    missing.append("delivery phone number")
-                if not recognition.delivery_cost_acknowledged:
-                    missing.append("delivery cost confirmation")
+            # The free T-shirt is claimed in the app (MyFund merch, see
+            # authentication/merch.py), so the interview no longer needs
+            # a size or address.
             if missing:
                 return Response({"error": "Please complete: " + "; ".join(missing)}, status=400)
             recognition.status = "submitted"
@@ -378,9 +372,10 @@ def send_recognition(recognition):
             "Your consistency is paying off.<br><br>"
             "As a first-time Top Saver, you've earned a <b>free MyFund T-shirt</b> 👕" + merch + "<br><br>"
             "We'd also love to feature your saving story. It takes about 3 minutes:<br>"
-            "&bull; choose your T-shirt size and delivery address (delivery cost is covered by you)<br>"
+            "&bull; claim your free T-shirt in the MyFund app: open <b>Top Savers</b> and tap <b>Get MyFund merch</b> "
+            "(choose your colour and size; you only pay the delivery fee)<br>"
             "&bull; answer a few quick questions about your MyFund journey<br><br>"
-            + _button(link, "Claim My T-shirt &amp; Share My Story") +
+            + _button(link, "Share My Story") +
             "<br><br>Keep growing your funds. 💜<br><br>— <b>MyFund</b>"
         )
         push_title = f"🏆 You're a Top Saver for {month}!"

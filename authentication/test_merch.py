@@ -1,0 +1,150 @@
+import hashlib
+import hmac
+import json
+from decimal import Decimal
+from unittest.mock import MagicMock, patch
+
+from django.test import TestCase, override_settings
+from rest_framework.test import APIClient
+
+from . import merch, shipbubble
+from .merch_models import MerchOrder
+from .models import AmbassadorCohort, CustomUser, TopSaverRecognition, Transaction
+
+KEY = "sb_prod_test_key"
+RATE = shipbubble.CourierRate(courier_id="c1", service_code="s1", courier_name="Rider Co",
+                              service_type="pickup", fee=Decimal("2730"), cost=Decimal("2600"),
+                              pickup_eta="today", delivery_eta="1-2 days")
+
+
+@override_settings(SHIPBUBBLE_API_KEY=KEY, MERCH_PICKUP_ADDRESS_CODE="111", PAYSTACK_SECRET_KEY="sk_test")
+@patch("authentication.utils.send_push_notification")
+@patch("authentication.utils.send_transactional_email", return_value={"sent": 1})
+@patch("authentication.shipbubble.fetch_rates", return_value=("tok", [RATE]))
+@patch("authentication.shipbubble.validate_address", return_value=222)
+class MerchTests(TestCase):
+    def setUp(self):
+        self.user = CustomUser.objects.create_user(
+            email="m@example.com", password="x", first_name="Mer", last_name="Ch",
+            phone_number="08055001111", wallet=Decimal("20000"))
+        self.client = APIClient()
+        self.client.force_authenticate(self.user)
+
+    def quote(self, variant="white", size="L"):
+        return self.client.post("/api/merch/quote/", {
+            "variant": variant, "size": size, "name": "Mer Ch", "phone": "08055001111",
+            "address": "1 Allen Ave, Ikeja, Lagos"}, format="json")
+
+    def test_catalogue_and_paid_wallet_flow(self, *_):
+        home = self.client.get("/api/merch/").json()
+        self.assertTrue(home["enabled"])
+        prices = {v["key"]: Decimal(str(v["price"])) for v in home["variants"]}
+        self.assertEqual(prices, {"white": Decimal("6000"), "black": Decimal("6000"), "purple": Decimal("5000")})
+        self.assertFalse(home["free"]["eligible"])
+
+        res = self.quote("purple", "M")
+        self.assertEqual(res.status_code, 200, res.data)
+        order = res.data["order"]
+        # Courier fee 2,730 rounds up to 2,750.
+        self.assertEqual((order["shirt_total"], order["delivery_fee"], order["total"]),
+                         (Decimal("5000"), Decimal("2750.00"), Decimal("7750.00")))
+        with self.captureOnCommitCallbacks(execute=True):
+            res = self.client.post(f"/api/merch/orders/{order['id']}/pay/", {"method": "wallet"}, format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data["order"]["status"], "preparing")
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.wallet, Decimal("12250.00"))
+        self.assertTrue(Transaction.objects.filter(user=self.user, transaction_type="debit",
+                                                   amount=Decimal("7750.00")).exists())
+        # Paying twice is refused.
+        again = self.client.post(f"/api/merch/orders/{order['id']}/pay/", {"method": "wallet"}, format="json")
+        self.assertEqual(again.status_code, 400)
+        self.assertEqual(self.client.get("/api/merch/").json()["active"]["id"], order["id"])
+
+    def test_insufficient_wallet(self, *_):
+        self.user.wallet = Decimal("100")
+        self.user.save()
+        order = self.quote().data["order"]
+        res = self.client.post(f"/api/merch/orders/{order['id']}/pay/", {"method": "wallet"}, format="json")
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("wallet balance", res.data["error"])
+
+    def test_ambassador_gets_one_free_shirt_pays_delivery(self, *_):
+        cohort = AmbassadorCohort.objects.create(cohort_number=99)
+        self.user.ambassador_cohort = cohort
+        self.user.save()
+        self.assertEqual(self.client.get("/api/merch/").json()["free"]["reason"], "ambassador")
+        order = self.quote("black").data["order"]
+        self.assertEqual((order["shirt_total"], order["total"]), (Decimal("0.00"), Decimal("2750.00")))
+        self.client.post(f"/api/merch/orders/{order['id']}/pay/", {"method": "wallet"}, format="json")
+        # Second shirt is paid.
+        self.assertFalse(self.client.get("/api/merch/").json()["free"]["eligible"])
+        self.assertEqual(self.quote("black").data["order"]["shirt_total"], Decimal("6000"))
+
+    def test_first_time_top_saver_free_and_recognition_filled(self, *_):
+        rec = TopSaverRecognition.objects.create(user=self.user, month=11, year=2026, rank=1, first_time_winner=True)
+        order = self.quote("white", "XL").data["order"]
+        self.assertEqual(order["free_reason"], "top_saver")
+        self.client.post(f"/api/merch/orders/{order['id']}/pay/", {"method": "wallet"}, format="json")
+        rec.refresh_from_db()
+        self.assertEqual((rec.shirt_size, rec.delivery_cost_acknowledged), ("XL", True))
+        self.assertIn("Allen", rec.delivery_address)
+
+    @patch("authentication.merch.requests.post")
+    def test_card_payment_via_webhook_is_not_credited_as_savings(self, post, *_):
+        post.return_value = MagicMock(json=lambda: {"status": True, "data": {"authorization_url": "https://pay"}})
+        order = self.quote().data["order"]
+        res = self.client.post(f"/api/merch/orders/{order['id']}/pay/", {"method": "card"}, format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+        ref = res.data["reference"]
+        self.assertTrue(ref.startswith("MFMERCH-"))
+        self.assertEqual(post.call_args.kwargs["json"]["amount"], 875000)
+
+        from .views import paystack_webhook_processing
+        event = {"event": "charge.success", "data": {
+            "reference": ref, "channel": "bank_transfer", "amount": 875000,
+            "customer": {"email": self.user.email}, "authorization": {}}}
+        savings_before = self.user.savings
+        with self.captureOnCommitCallbacks(execute=True):
+            paystack_webhook_processing(event, "1.2.3.4", True, {})
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.savings, savings_before)
+        self.assertEqual(MerchOrder.objects.get(pk=order["id"]).status, "preparing")
+        # A repeat webhook doesn't double-record.
+        paystack_webhook_processing(event, "1.2.3.4", True, {})
+        self.assertEqual(Transaction.objects.filter(transaction_id=ref).count(), 1)
+
+    @patch("authentication.shipbubble.get_shipments", return_value=[])
+    @patch("authentication.shipbubble.create_shipment",
+           return_value={"order_id": "SB-1", "courier": {"name": "Rider Co"}, "tracking_url": "https://t/1"})
+    def test_book_courier_and_webhook_updates(self, create, _get, *_):
+        order = self.quote().data["order"]
+        self.client.post(f"/api/merch/orders/{order['id']}/pay/", {"method": "wallet"}, format="json")
+        obj = MerchOrder.objects.get(pk=order["id"])
+        with self.captureOnCommitCallbacks(execute=True):
+            merch.book_courier(obj)
+        obj.refresh_from_db()
+        self.assertEqual((obj.status, obj.shipment_id), ("booked", "SB-1"))
+
+        body = json.dumps({"order_id": "SB-1", "status": "in_transit"}).encode()
+        sig = hmac.new(KEY.encode(), body, hashlib.sha512).hexdigest()
+        bad = self.client.post("/api/merch/shipbubble-webhook/", body, content_type="application/json",
+                               HTTP_X_SHIP_SIGNATURE="nope")
+        self.assertEqual(bad.status_code, 401)
+        res = self.client.post("/api/merch/shipbubble-webhook/", body, content_type="application/json",
+                               HTTP_X_SHIP_SIGNATURE=sig)
+        self.assertEqual(res.status_code, 200)
+        obj.refresh_from_db()
+        self.assertEqual(obj.status, "in_transit")
+
+    def test_cancel_refunds_wallet(self, *_):
+        order = self.quote().data["order"]
+        self.client.post(f"/api/merch/orders/{order['id']}/pay/", {"method": "wallet"}, format="json")
+        merch.cancel_and_refund(MerchOrder.objects.get(pk=order["id"]))
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.wallet, Decimal("20000.00"))
+
+    @override_settings(SHIPBUBBLE_API_KEY="")
+    def test_disabled_without_key(self, *_):
+        self.assertFalse(self.client.get("/api/merch/").json()["enabled"])
+        self.assertEqual(self.quote().status_code, 400)

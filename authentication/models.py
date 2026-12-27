@@ -4750,6 +4750,7 @@ from .book_models import BookReadingProgress
 from .shareholder_models import Shareholder, ShareholderReport, ShareholderAccessLog
 # Halal mode on/off history (see halal_mode.py).
 from .halal_models import HalalModeChange
+from .merch_models import MerchOrder
 
 
 class AmbassadorPerformanceNotificationState(models.Model):

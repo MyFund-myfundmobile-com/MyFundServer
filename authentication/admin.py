@@ -4348,3 +4348,54 @@ class HalalModeChangeAdmin(admin.ModelAdmin):
     list_filter = ("enabled",)
     search_fields = ("user__email",)
     readonly_fields = ("user", "enabled", "created_at")
+
+
+from .merch_models import MerchOrder as _MerchOrder
+
+
+@admin.register(_MerchOrder)
+class MerchOrderAdmin(admin.ModelAdmin):
+    """MyFund T-shirts. Pack paid orders ("Paid - to pack"), then run
+    "Packed - book courier"; the courier's updates move them along."""
+
+    list_display = ("id", "user", "variant", "size", "free_reason", "total", "status",
+                    "payment_method", "created_at", "paid_at")
+    list_filter = ("status", "variant", "size", "free_reason", "payment_method")
+    search_fields = ("user__email", "user__first_name", "user__last_name", "recipient_phone",
+                     "paystack_reference", "shipment_id")
+    readonly_fields = ("user", "unit_price", "shirt_total", "delivery_fee", "total", "paystack_reference",
+                       "paid_at", "receiver_code", "request_token", "courier_id", "service_code", "courier_cost",
+                       "shipment_id", "tracking_url", "rider_name", "rider_phone", "courier_status", "synced_at",
+                       "created_at", "booked_at", "picked_up_at", "in_transit_at", "delivered_at", "cancelled_at",
+                       "top_saver_recognition")
+    actions = ["book_courier", "mark_delivered", "cancel_refund"]
+    ordering = ("-created_at",)
+
+    def _run(self, request, queryset, fn, done):
+        from django.contrib import messages
+        from .merch import MerchError
+        ok = 0
+        for order in queryset:
+            try:
+                fn(order)
+                ok += 1
+            except MerchError as exc:
+                self.message_user(request, str(exc), level=messages.ERROR)
+        if ok:
+            self.message_user(request, f"{ok} order(s) {done}.")
+
+    @admin.action(description="Packed - book courier")
+    def book_courier(self, request, queryset):
+        from .merch import book_courier
+        self._run(request, queryset, book_courier, "booked with a courier")
+
+    @admin.action(description="Mark delivered (handed over in person)")
+    def mark_delivered(self, request, queryset):
+        from .merch import mark_delivered_by_hand
+        self._run(request, queryset, mark_delivered_by_hand, "marked delivered")
+
+    @admin.action(description="Cancel and refund to wallet (before a rider is booked)")
+    def cancel_refund(self, request, queryset):
+        from .merch import cancel_and_refund
+        self._run(request, queryset, lambda o: cancel_and_refund(o, f"Cancelled by {request.user.email}"),
+                  "cancelled (payments refunded to wallet)")

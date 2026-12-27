@@ -9650,6 +9650,13 @@ def paystack_webhook_processing(event, ip_address, ip_is_paystack, header_data):
                     "receiver_bank_account_number"
                 )
 
+                # MyFund merch (T-shirt) payments are never savings: they
+                # must not reach the DVA/QuickSave crediting below.
+                if str(reference or "").startswith("MFMERCH-"):
+                    from .merch import confirm_paystack
+                    confirm_paystack(reference, amount_kobo=event["data"].get("amount"))
+                    return
+
                 print("CHANNEL:", payment_channel)
                 print("RECEIVER ACCOUNT:", receiver_account_number)
                 print("FULL PAYSTACK EVENT:", event)
