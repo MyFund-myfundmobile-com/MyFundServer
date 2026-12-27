@@ -638,6 +638,7 @@ urlpatterns = [
     path("merch/orders/<int:pk>/pay/", merch_pay, name="merch_pay"),
     path("merch/orders/<int:pk>/verify/", merch_verify, name="merch_verify"),
     path("merch/shipbubble-webhook/", merch_shipbubble_webhook, name="merch_shipbubble_webhook"),
+    path("merch/shipbubble-webhook", merch_shipbubble_webhook, name="merch_shipbubble_webhook_noslash"),
     path("shareholder/dashboard/", shareholder_dashboard, name="shareholder_dashboard"),
     path("shareholder/reports/", shareholder_reports, name="shareholder_reports"),
     path("shareholder/reports/<int:pk>/", shareholder_report_detail, name="shareholder_report_detail"),

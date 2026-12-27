@@ -131,7 +131,7 @@ class MerchTests(TestCase):
         bad = self.client.post("/api/merch/shipbubble-webhook/", body, content_type="application/json",
                                HTTP_X_SHIP_SIGNATURE="nope")
         self.assertEqual(bad.status_code, 401)
-        res = self.client.post("/api/merch/shipbubble-webhook/", body, content_type="application/json",
+        res = self.client.post("/api/merch/shipbubble-webhook", body, content_type="application/json",
                                HTTP_X_SHIP_SIGNATURE=sig)
         self.assertEqual(res.status_code, 200)
         obj.refresh_from_db()
