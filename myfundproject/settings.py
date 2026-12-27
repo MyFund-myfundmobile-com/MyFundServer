@@ -499,6 +499,8 @@ GEMINI_FALLBACK_MODEL = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-1.5-flash")
 # MyFund merch delivery (T-shirts) through MyFund's own Shipbubble account.
 # Delivery stays off until SHIPBUBBLE_API_KEY is set (see authentication/merch.py).
 SHIPBUBBLE_API_KEY = os.getenv("SHIPBUBBLE_API_KEY", "")
+# Google Places (New) - address suggestions on the merch delivery form; server-side only.
+GOOGLE_PLACES_API_KEY = os.getenv("GOOGLE_PLACES_API_KEY", "")
 SHIPBUBBLE_BASE_URL = os.getenv("SHIPBUBBLE_BASE_URL", "https://api.shipbubble.com/v1")
 SHIPBUBBLE_CONTACT_EMAIL = os.getenv("SHIPBUBBLE_CONTACT_EMAIL", "myfundmobile@gmail.com")
 SHIPBUBBLE_ALLOW_SANDBOX = os.getenv("SHIPBUBBLE_ALLOW_SANDBOX", "").lower() in ("1", "true", "yes")

@@ -148,3 +148,49 @@ class MerchTests(TestCase):
     def test_disabled_without_key(self, *_):
         self.assertFalse(self.client.get("/api/merch/").json()["enabled"])
         self.assertEqual(self.quote().status_code, 400)
+
+
+@override_settings(SHIPBUBBLE_API_KEY=KEY, MERCH_PICKUP_ADDRESS_CODE="111", GOOGLE_PLACES_API_KEY="gp_test")
+@patch("authentication.shipbubble.fetch_rates", return_value=("tok", [RATE]))
+@patch("authentication.shipbubble.validate_address", return_value=222)
+class MerchAddressTests(TestCase):
+    def setUp(self):
+        self.user = CustomUser.objects.create_user(
+            email="addr@example.com", password="x", first_name="Ad", last_name="Dr",
+            phone_number="08055002222", wallet=Decimal("0"))
+        self.client = APIClient()
+        self.client.force_authenticate(self.user)
+
+    def test_saved_address_from_kyc_then_last_order(self, *_):
+        home = self.client.get("/api/merch/").json()
+        self.assertEqual(home["saved_address"], "")  # default "Enter Address" is not an address
+        self.assertTrue(home["address_search"])
+        self.user.address = "5 Kyc Street, Yaba, Lagos"
+        self.user.save()
+        self.assertEqual(self.client.get("/api/merch/").json()["saved_address"], "5 Kyc Street, Yaba, Lagos")
+        res = self.client.post("/api/merch/quote/", {
+            "variant": "white", "size": "L", "name": "Ad Dr", "phone": "08055002222",
+            "address": "9 New Road, Ikeja, Lagos", "lat": 6.6, "lng": 3.35}, format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(self.client.get("/api/merch/").json()["saved_address"], "9 New Road, Ikeja, Lagos")
+
+    @patch("authentication.places.requests.post")
+    @patch("authentication.places.requests.get")
+    def test_address_suggest_and_place(self, get, post, *_):
+        post.return_value = MagicMock(status_code=200, json=lambda: {"suggestions": [{"placePrediction": {
+            "placeId": "P1", "text": {"text": "Allen Avenue, Ikeja, Lagos, Nigeria"},
+            "structuredFormat": {"mainText": {"text": "Allen Avenue"}, "secondaryText": {"text": "Ikeja, Lagos"}}}}]})
+        res = self.client.get("/api/merch/address/suggest/", {"q": "Allen Av", "session": "s1"})
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.json()["results"][0]["place_id"], "P1")
+        self.assertEqual(post.call_args.kwargs["json"]["includedRegionCodes"], ["ng"])
+        # Too short: no lookup.
+        self.assertEqual(self.client.get("/api/merch/address/suggest/", {"q": "Al"}).json()["results"], [])
+        get.return_value = MagicMock(status_code=200, json=lambda: {
+            "formattedAddress": "Allen Ave, Ikeja, Lagos, Nigeria", "location": {"latitude": 6.6, "longitude": 3.35}})
+        res = self.client.get("/api/merch/address/place/P1/", {"session": "s1"})
+        self.assertEqual(res.json(), {"address": "Allen Ave, Ikeja, Lagos, Nigeria", "lat": 6.6, "lng": 3.35})
+
+    def test_address_search_needs_login(self, *_):
+        self.client.force_authenticate(None)
+        self.assertEqual(self.client.get("/api/merch/address/suggest/", {"q": "Allen"}).status_code, 401)

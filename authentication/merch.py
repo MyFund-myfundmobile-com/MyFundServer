@@ -39,7 +39,7 @@ from rest_framework.decorators import api_view, authentication_classes, permissi
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
-from . import shipbubble
+from . import places, shipbubble
 from .merch_models import MerchOrder
 
 logger = logging.getLogger(__name__)
@@ -502,9 +502,41 @@ def merch_home(request):
         "free": {"eligible": bool(reason), "reason": reason, "label": FREE_LABELS.get(reason, "")},
         "wallet": user.wallet,
         "pickup": PICKUP_LABEL,
+        "saved_address": saved_address_for(user),
+        "address_search": places.is_configured(),
         "active": serialize(active) if active else None,
         "orders": [serialize(o) for o in orders],
     })
+
+
+def saved_address_for(user) -> str:
+    """Prefill for the delivery box: the address of their last shirt order,
+    else the home address from their KYC. They can change it."""
+    last = (MerchOrder.objects.filter(user=user).exclude(address="")
+            .order_by("-id").values_list("address", flat=True).first())
+    if last:
+        return last
+    kyc = (getattr(user, "address", "") or "").strip()
+    return "" if kyc.lower() in ("", "enter address") else kyc
+
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def merch_address_suggest(request):
+    try:
+        results = places.suggest(request.query_params.get("q", ""), request.query_params.get("session", ""))
+    except places.PlacesError as exc:
+        return Response({"error": str(exc), "results": []}, status=503)
+    return Response({"results": results})
+
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def merch_address_place(request, place_id):
+    try:
+        return Response(places.place(place_id, request.query_params.get("session", "")))
+    except places.PlacesError as exc:
+        return Response({"error": str(exc)}, status=503)
 
 
 @api_view(["POST"])
