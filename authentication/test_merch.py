@@ -70,6 +70,14 @@ class MerchTests(TestCase):
         order = self.quote("purple").data["order"]
         self.assertEqual(order["shirt_total"], Decimal("5000"))
 
+    def test_influencer_gets_one_free_shirt(self, *_):
+        self.user.is_influencer = True
+        self.user.save()
+        free = self.client.get("/api/merch/").json()["free"]
+        self.assertEqual((free["eligible"], free["reason"]), (True, "influencer"))
+        order = self.quote("white").data["order"]
+        self.assertEqual(order["shirt_total"], Decimal("0.00"))
+
     def test_insufficient_wallet(self, *_):
         self.user.wallet = Decimal("100")
         self.user.save()

@@ -94,7 +94,7 @@ def _first_time_recognition(user):
 
 
 def free_reason_for(user) -> str:
-    """'ambassador', 'top_saver' or '' - one free shirt per person, ever."""
+    """'ambassador', 'influencer', 'top_saver' or '' - one free shirt per person, ever."""
     if getattr(user, "free_shirt_given", False):
         return ""
     if MerchOrder.objects.filter(user=user).exclude(free_reason="").exclude(
@@ -102,12 +102,14 @@ def free_reason_for(user) -> str:
         return ""
     if getattr(user, "ambassador_cohort_id", None):
         return "ambassador"
+    if getattr(user, "is_influencer", False):
+        return "influencer"
     if _first_time_recognition(user):
         return "top_saver"
     return ""
 
 
-FREE_LABELS = {"ambassador": "Free for MyFund Ambassadors", "top_saver": "Free for first-time Top Savers"}
+FREE_LABELS = {"ambassador": "Free for MyFund Ambassadors", "influencer": "Free for MyFund Influencers", "top_saver": "Free for first-time Top Savers"}
 
 
 # --- Pickup address code (cached) ------------------------------------------

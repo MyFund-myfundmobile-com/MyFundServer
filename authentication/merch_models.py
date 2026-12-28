@@ -27,7 +27,7 @@ class MerchOrder(models.Model):
     VARIANTS = [("white", "White"), ("black", "Black"), ("purple", "Purple")]
     PRICES = {"white": Decimal("6000"), "black": Decimal("6000"), "purple": Decimal("5000")}
     SIZES = [(s, s) for s in ("XS", "S", "M", "L", "XL", "2XL", "3XL")]
-    FREE_REASONS = [("", "Paid"), ("ambassador", "Ambassador"), ("top_saver", "First-time Top Saver")]
+    FREE_REASONS = [("", "Paid"), ("ambassador", "Ambassador"), ("influencer", "Influencer"), ("top_saver", "First-time Top Saver")]
     PAYMENT_METHODS = [("wallet", "MyFund wallet"), ("card", "Card / transfer (Paystack)")]
 
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="merch_orders")
