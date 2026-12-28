@@ -150,6 +150,55 @@ class MerchTests(TestCase):
         self.assertEqual(self.quote().status_code, 400)
 
 
+    @patch("authentication.shipbubble.create_shipment",
+           return_value={"order_id": "SB-9", "courier": {"name": "Rider Co"}, "tracking_url": "https://t/9"})
+    def test_admin_push_and_mobile_requests(self, create, *mocks):
+        push = mocks[-1]  # authentication.utils.send_push_notification
+        boss = CustomUser.objects.create_user(email="tolulopeahmed@gmail.com", password="x", first_name="T",
+                                              last_name="A", phone_number="08055002222", is_staff=True)
+        boss.expo_push_tokens = ["ExponentPushToken[x]"]
+        boss.save()
+        order = self.quote("white", "XL").data["order"]
+        with self.captureOnCommitCallbacks(execute=True):
+            self.client.post(f"/api/merch/orders/{order['id']}/pay/", {"method": "wallet"}, format="json")
+        titles = [c.kwargs.get("title") for c in push.call_args_list if c.kwargs.get("user") == boss]
+        self.assertIn("👕 New T-shirt order to pack", titles)
+
+        admin_client = APIClient()
+        admin_client.force_authenticate(boss)
+        listing = admin_client.get("/api/admin/requests/", {"kind": "merch"}).json()
+        self.assertEqual(listing["counts"]["merch"], 1)
+        item = listing["results"][0]
+        self.assertEqual((item["id"], item["size"], item["actions"]), (order["id"], "XL", ["book_courier", "cancel_refund"]))
+        # The customer can't use the admin action.
+        self.assertEqual(self.client.post(f"/api/admin/requests/merch/{order['id']}/action/",
+                                          {"action": "book_courier"}, format="json").status_code, 403)
+        with self.captureOnCommitCallbacks(execute=True):
+            res = admin_client.post(f"/api/admin/requests/merch/{order['id']}/action/", {"action": "book_courier"}, format="json")
+        self.assertEqual(res.status_code, 200, res.content)
+        self.assertEqual(MerchOrder.objects.get(pk=order["id"]).status, "booked")
+        self.assertEqual(admin_client.get("/api/admin/requests/", {"kind": "merch"}).json()["count"], 0)
+        # Too late to cancel once booked.
+        res = admin_client.post(f"/api/admin/requests/merch/{order['id']}/action/",
+                                {"action": "cancel_refund", "reason": "x"}, format="json")
+        self.assertEqual(res.status_code, 400)
+
+    def test_mobile_requests_cancel_refund(self, *_):
+        boss = CustomUser.objects.create_user(email="janet.adegbenro@gmail.com", password="x", first_name="J",
+                                              last_name="A", phone_number="08055003333", is_staff=True)
+        order = self.quote("black", "M").data["order"]
+        self.client.post(f"/api/merch/orders/{order['id']}/pay/", {"method": "wallet"}, format="json")
+        admin_client = APIClient()
+        admin_client.force_authenticate(boss)
+        url = f"/api/admin/requests/merch/{order['id']}/action/"
+        self.assertEqual(admin_client.post(url, {"action": "cancel_refund"}, format="json").status_code, 400)
+        res = admin_client.post(url, {"action": "cancel_refund", "reason": "Out of stock"}, format="json")
+        self.assertEqual(res.status_code, 200, res.content)
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.wallet, Decimal("20000.00"))
+        self.assertEqual(MerchOrder.objects.get(pk=order["id"]).status, "cancelled")
+
+
 @override_settings(SHIPBUBBLE_API_KEY=KEY, MERCH_PICKUP_ADDRESS_CODE="111", GOOGLE_PLACES_API_KEY="gp_test")
 @patch("authentication.shipbubble.fetch_rates", return_value=("tok", [RATE]))
 @patch("authentication.shipbubble.validate_address", return_value=222)

@@ -452,8 +452,29 @@ def _admin_new_order(order_id):
                      f"{order.get_variant_display()} {order.size}"
                      f"{' (FREE: ' + order.get_free_reason_display() + ')' if order.free_reason else ''}.<br>"
                      f"Deliver to: {order.recipient_name}, {order.recipient_phone}, {order.address}<br><br>"
-                     "Pack it, then in Django admin → Merch orders select it and run "
-                     "<b>Packed - book courier</b>.")
+                     "Pack it, then tap <b>Book rider</b> on it in the app's Admin → Requests → T-shirts "
+                     "(or Django admin → Merch orders → <b>Packed - book courier</b>).")
+        _admin_push(order)
+
+
+def _admin_push(order):
+    """Tell the people who approve Requests (Tolulope, Janet) to pack it."""
+    try:
+        from .utils import get_request_notify_users, send_push_notification
+        free = f" (free: {order.get_free_reason_display()})" if order.free_reason else ""
+        msg = (f"{order.user.first_name} {order.user.last_name} ordered a {order.get_variant_display()} "
+               f"T-shirt, size {order.size}{free}. Pack it, then tap Book rider in Requests.")
+        data = {
+            "type": "admin_merch_order", "order_id": str(order.pk), "category": "ADMIN_MERCH",
+            "deep_link": {"screen": "Admin", "screen_params": {
+                "screen": "AdminRequestsTab", "params": {"kind": "merch", "request_id": str(order.pk)}}},
+        }
+        for admin_user in get_request_notify_users():
+            if getattr(admin_user, "expo_push_tokens", None):
+                send_push_notification(user=admin_user, title="👕 New T-shirt order to pack",
+                                       message=msg, data=data, notif_type="ADMIN_ALERT")
+    except Exception:
+        logger.exception("Merch %s: admin push failed", order.pk)
 
 
 def _admin_alert(order, title, body):

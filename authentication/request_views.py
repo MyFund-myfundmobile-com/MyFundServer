@@ -14,6 +14,7 @@ from rest_framework.response import Response
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from .models import CustomUser, BankTransferRequest, InvestTransferRequest, WithdrawalsRequestToAdmin, Transaction, PhoneChangeRequest
 from .models import ActiveSaverInterview, InfluencerApplication, TopSaverRecognition
+from .merch_models import MerchOrder
 from .utils import approve_quicksave_credit, approve_quickinvest_credit, process_scheduled_withdrawal
 
 logger = logging.getLogger(__name__)
@@ -63,10 +64,12 @@ def team_view(results, counts):
     return results, {kind: counts.get(kind, 0) for kind in STORY_TEAM_KINDS}
 
 
-MODELS = {"influencer": InfluencerApplication,"top_saver": TopSaverRecognition, "active_saver": ActiveSaverInterview, "phone_change": PhoneChangeRequest, "quicksave": BankTransferRequest, "quickinvest": InvestTransferRequest, "kyc": CustomUser, "withdrawal": WithdrawalsRequestToAdmin}
+MODELS = {"influencer": InfluencerApplication,"top_saver": TopSaverRecognition, "active_saver": ActiveSaverInterview, "phone_change": PhoneChangeRequest, "quicksave": BankTransferRequest, "quickinvest": InvestTransferRequest, "kyc": CustomUser, "withdrawal": WithdrawalsRequestToAdmin, "merch": MerchOrder}
 
 
 def queue(kind):
+    if kind == "merch":
+        return MerchOrder.objects.select_related("user").filter(status="preparing").order_by("-paid_at", "-pk")
     if kind in ("top_saver", "active_saver"):
         return MODELS[kind].objects.select_related("user").filter(status__in=["started", "invited"]).order_by("-updated_at")
     if kind == "influencer":
@@ -84,6 +87,9 @@ def queue(kind):
 
 
 def resolved_queue(kind):
+    if kind == "merch":
+        return MerchOrder.objects.select_related("user").filter(
+            status__in=["booked", "picked_up", "in_transit", "delivered", "cancelled"]).order_by("-paid_at", "-pk")
     if kind in ("top_saver", "active_saver"):
         return MODELS[kind].objects.select_related("user").filter(status__in=["submitted", "closed"]).order_by("-updated_at")
     if kind == "influencer":
@@ -112,6 +118,18 @@ def serialize(obj, kind, request):
             return name
         return request.build_absolute_uri(value.url if hasattr(value, "url") else name)
     data = {"id": obj.pk, "kind": kind, "name": f"{user.first_name} {user.last_name}".strip(), "email": user.email, "phone": user.phone_number, "avatar": image("profile_picture"), "created_at": user.updated_at if kind == "kyc" else obj.created_at}
+    if kind == "merch":
+        data.update(
+            created_at=obj.paid_at or obj.created_at, amount=str(obj.total),
+            variant=obj.get_variant_display(), size=obj.size, quantity=obj.quantity,
+            free_label=obj.get_free_reason_display() if obj.free_reason else "",
+            shirt_total=str(obj.shirt_total), delivery_fee=str(obj.delivery_fee),
+            recipient_name=obj.recipient_name, recipient_phone=obj.recipient_phone, address=obj.address,
+            courier_name=obj.courier_name, tracking_url=obj.tracking_url,
+            status=obj.status, status_label=obj.get_status_display(),
+            actions=["book_courier", "cancel_refund"] if obj.status == "preparing" else [],
+        )
+        return data
     if kind in ("top_saver", "active_saver"):
         from .story_funnel import progress
         data["story_progress"] = progress(obj, kind)
@@ -430,7 +448,7 @@ def _requests_list(request, kind):
                          "counts": request_counts(), "funnel": info})
     def ordered(qs, request_kind):
         date_field = "updated_at" if request_kind == "kyc" else "created_at"
-        if sort.startswith("amount") and request_kind not in {"kyc", "phone_change", "influencer", "top_saver", "active_saver"}:
+        if sort.startswith("amount") and request_kind not in {"kyc", "phone_change", "influencer", "top_saver", "active_saver", "merch"}:
             return qs.order_by("-amount" if sort == "amount_high" else "amount", "-" + date_field, "-pk")
         return qs.order_by(date_field if sort == "oldest" else "-" + date_field, "pk" if sort == "oldest" else "-pk")
     if kind == "all":
@@ -562,6 +580,27 @@ def request_action(request, kind, pk):
     if kind not in MODELS:
         raise ValidationError("Invalid request type.")
     action = request.data.get("action")
+    if kind == "merch":
+        from .merch import MerchError, book_courier, cancel_and_refund
+        order = get_object_or_404(MerchOrder.objects.select_related("user"), pk=pk)
+        reason = str(request.data.get("reason", "")).strip()
+        try:
+            if action == "book_courier":
+                with transaction.atomic():
+                    order = MerchOrder.objects.select_for_update().select_related("user").get(pk=pk)
+                    book_courier(order)
+            elif action == "cancel_refund":
+                if not reason:
+                    raise ValidationError("Enter a reason for cancelling.")
+                order = cancel_and_refund(order, reason)
+            else:
+                raise ValidationError("Choose Book rider or Cancel and refund.")
+        except MerchError as exc:
+            raise ValidationError(str(exc))
+        LogEntry.objects.log_action(user_id=request.user.pk, content_type_id=ContentType.objects.get_for_model(order).pk,
+                                    object_id=str(order.pk), object_repr=str(order)[:200], action_flag=CHANGE,
+                                    change_message=f"Mobile requests: {action}" + (f" — {reason}" if reason else ""))
+        return Response({"message": "Request addressed successfully."})
     with transaction.atomic():
         obj = get_object_or_404(MODELS[kind].objects.select_for_update(), pk=pk)
         user = obj if kind == "kyc" else obj.user
