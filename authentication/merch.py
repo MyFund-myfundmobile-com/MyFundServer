@@ -95,6 +95,8 @@ def _first_time_recognition(user):
 
 def free_reason_for(user) -> str:
     """'ambassador', 'top_saver' or '' - one free shirt per person, ever."""
+    if getattr(user, "free_shirt_given", False):
+        return ""
     if MerchOrder.objects.filter(user=user).exclude(free_reason="").exclude(
             status__in=["awaiting_payment", "cancelled"]).exists():
         return ""

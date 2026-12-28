@@ -224,6 +224,7 @@ class CustomUserAdmin(UserAdmin):
         "reject_kyc",
         "make_influencer",
         "revoke_influencer",
+        "mark_free_shirt_given",
         "make_ambassador",
         "revoke_ambassador",
         "delete_selected",
@@ -700,6 +701,11 @@ class CustomUserAdmin(UserAdmin):
         )
 
     @admin.action(description="❌ Revoke influencer status")
+    @admin.action(description="Mark free MyFund T-shirt already given")
+    def mark_free_shirt_given(self, request, queryset):
+        updated = queryset.filter(free_shirt_given=False).update(free_shirt_given=True)
+        self.message_user(request, f"{updated} user(s) marked: they now pay for T-shirts in the app.", level=messages.SUCCESS)
+
     def revoke_influencer(self, request, queryset):
         updated_count = 0
 

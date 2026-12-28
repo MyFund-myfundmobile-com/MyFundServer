@@ -127,6 +127,9 @@ class CustomUser(AbstractBaseUser, PermissionsMixin):
     # on savings or investment while on. Profit-share for halal users comes later.
     halal_mode = models.BooleanField(default=False, db_default=False)
     halal_mode_since = models.DateTimeField(null=True, blank=True)
+    # Got their one free MyFund T-shirt outside the app (e.g. handed out to
+    # ambassadors before the shop opened), so the shop charges them as usual.
+    free_shirt_given = models.BooleanField(default=False, db_default=False)
     leaderboard_alias_token = models.UUIDField(null=True, blank=True, unique=True, editable=False)
     # Username a private saver picked for Top Savers (else a generated name).
     leaderboard_username = models.CharField(max_length=20, null=True, blank=True, unique=True)

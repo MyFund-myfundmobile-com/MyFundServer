@@ -61,6 +61,15 @@ class MerchTests(TestCase):
         self.assertEqual(again.status_code, 400)
         self.assertEqual(self.client.get("/api/merch/").json()["active"]["id"], order["id"])
 
+    def test_free_shirt_already_given_outside_app(self, *_):
+        cohort = AmbassadorCohort.objects.create(cohort_number=98)
+        self.user.ambassador_cohort = cohort
+        self.user.free_shirt_given = True
+        self.user.save()
+        self.assertFalse(self.client.get("/api/merch/").json()["free"]["eligible"])
+        order = self.quote("purple").data["order"]
+        self.assertEqual(order["shirt_total"], Decimal("5000"))
+
     def test_insufficient_wallet(self, *_):
         self.user.wallet = Decimal("100")
         self.user.save()
