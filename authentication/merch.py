@@ -505,6 +505,7 @@ def serialize(order: MerchOrder) -> dict:
         "tracking_url": order.tracking_url, "rider_name": order.rider_name, "rider_phone": order.rider_phone,
         "payment_method": order.payment_method, "created_at": order.created_at, "paid_at": order.paid_at,
         "booked_at": order.booked_at, "picked_up_at": order.picked_up_at,
+        "can_cancel": order.status == "preparing",
         "in_transit_at": order.in_transit_at, "delivered_at": order.delivered_at,
     }
 
@@ -608,6 +609,40 @@ def merch_verify(request, pk):
         order = confirm_paystack(order.paystack_reference, verify=True) or order
     order.refresh_from_db()
     return Response({"order": serialize(order), "paid": order.status != "awaiting_payment"})
+
+
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def merch_cancel(request, pk):
+    """The buyer cancels while it's still being packed; the money goes back to their wallet."""
+    order = _own_order(request, pk)
+    if not order:
+        return Response({"error": "Order not found."}, status=404)
+    if order.status != "preparing":
+        return Response({"error": "This order can't be cancelled now - a rider has already been booked."}, status=400)
+    try:
+        order = cancel_and_refund(order, "Cancelled by the customer in the app.")
+    except MerchError as exc:
+        return Response({"error": str(exc)}, status=400)
+    transaction.on_commit(lambda: _admin_cancelled(order.pk))
+    return Response({"order": serialize(order)})
+
+
+def _admin_cancelled(order_id):
+    order = MerchOrder.objects.select_related("user").filter(pk=order_id).first()
+    if not order:
+        return
+    try:
+        from .utils import get_request_notify_users, send_push_notification
+        msg = (f"{order.user.first_name} {order.user.last_name} cancelled their {order.get_variant_display()} "
+               f"T-shirt order (size {order.size}). It's been refunded to their wallet - no need to pack it.")
+        for admin_user in get_request_notify_users():
+            if getattr(admin_user, "expo_push_tokens", None):
+                send_push_notification(user=admin_user, title="👕 T-shirt order cancelled", message=msg,
+                                       data={"type": "admin_merch_cancelled", "order_id": str(order.pk)},
+                                       notif_type="ADMIN_ALERT")
+    except Exception:
+        logger.exception("Merch %s: cancel push failed", order.pk)
 
 
 @api_view(["POST"])

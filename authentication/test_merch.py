@@ -161,6 +161,31 @@ class MerchTests(TestCase):
         self.user.refresh_from_db()
         self.assertEqual(self.user.wallet, Decimal("20000.00"))
 
+    def test_customer_cancels_while_packing(self, *mocks):
+        push = mocks[-1]
+        boss = CustomUser.objects.create_user(email="tolulopeahmed@gmail.com", password="x", first_name="T",
+                                              last_name="A", phone_number="08055002222", is_staff=True)
+        boss.expo_push_tokens = ["ExponentPushToken[x]"]
+        boss.save()
+        order = self.quote().data["order"]
+        self.client.post(f"/api/merch/orders/{order['id']}/pay/", {"method": "wallet"}, format="json")
+        self.assertTrue(self.client.get("/api/merch/").json()["active"]["can_cancel"])
+        # Someone else can't cancel it.
+        other = CustomUser.objects.create_user(email="o@example.com", password="x", first_name="O",
+                                               last_name="T", phone_number="08055004444")
+        stranger = APIClient(); stranger.force_authenticate(other)
+        self.assertEqual(stranger.post(f"/api/merch/orders/{order['id']}/cancel/").status_code, 404)
+        with self.captureOnCommitCallbacks(execute=True):
+            res = self.client.post(f"/api/merch/orders/{order['id']}/cancel/")
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data["order"]["status"], "cancelled")
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.wallet, Decimal("20000.00"))
+        self.assertIn("👕 T-shirt order cancelled", [c.kwargs.get("title") for c in push.call_args_list])
+        self.assertIsNone(self.client.get("/api/merch/").json()["active"])
+        # Twice is refused.
+        self.assertEqual(self.client.post(f"/api/merch/orders/{order['id']}/cancel/").status_code, 400)
+
     @override_settings(SHIPBUBBLE_API_KEY="")
     def test_disabled_without_key(self, *_):
         self.assertFalse(self.client.get("/api/merch/").json()["enabled"])

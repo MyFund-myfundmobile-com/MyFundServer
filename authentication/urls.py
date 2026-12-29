@@ -14,7 +14,7 @@ from .statement_views import download_savings_statement, preview_savings_stateme
 from .exec_interest import admin_exec_interests, start_exec_interest, submit_exec_interest
 from .ambassador_leaders import leader_hub, leader_message
 from .halal_mode import halal_mode
-from .merch import merch_address_place, merch_address_suggest, merch_home, merch_pay, merch_quote, merch_shipbubble_webhook, merch_verify
+from .merch import merch_address_place, merch_address_suggest, merch_cancel, merch_home, merch_pay, merch_quote, merch_shipbubble_webhook, merch_verify
 from .shareholder_views import shareholder_dashboard, shareholder_report_detail, shareholder_reports
 from .direct_debit import direct_debit_overview, direct_debit_autosave, direct_debit_mandate_status, direct_debit_cancel_mandate, direct_debit_quicksave, direct_debit_quicksave_status
 from .foya import foya_today, foya_event, foya_admin, foya_admin_positions
@@ -639,6 +639,7 @@ urlpatterns = [
     path("merch/address/place/<str:place_id>/", merch_address_place, name="merch_address_place"),
     path("merch/orders/<int:pk>/pay/", merch_pay, name="merch_pay"),
     path("merch/orders/<int:pk>/verify/", merch_verify, name="merch_verify"),
+    path("merch/orders/<int:pk>/cancel/", merch_cancel, name="merch_cancel"),
     path("merch/shipbubble-webhook/", merch_shipbubble_webhook, name="merch_shipbubble_webhook"),
     path("merch/shipbubble-webhook", merch_shipbubble_webhook, name="merch_shipbubble_webhook_noslash"),
     path("shareholder/dashboard/", shareholder_dashboard, name="shareholder_dashboard"),
