@@ -60,3 +60,30 @@ class ShareholderAccessTests(TestCase):
         with patch("authentication.ambassador_leaders.profile_payload", return_value=None):
             self.assertTrue(self.get(self.holder, "/api/get-user-profile/").json()["shareholder_access"])
             self.assertFalse(self.get(self.saver, "/api/get-user-profile/").json()["shareholder_access"])
+
+
+class FinanceMetricsTests(TestCase):
+    def test_uses_recorded_daily_balances_and_counts_new_costs(self):
+        from datetime import date, datetime, time
+        from django.utils import timezone
+        from .finance_metrics import calculate_finance_metrics
+        from .models import DailyROIAccrual, Transaction
+
+        u = CustomUser.objects.create_user(email="s@example.com", password="x", first_name="S", last_name="B",
+                                           phone_number="08055009999", savings=Decimal("1000000"))
+        # Two recorded days of ₦365,000 each in a finished month.
+        for d in (date(2026, 3, 1), date(2026, 3, 2)):
+            DailyROIAccrual.objects.create(user=u, date=d, savings_balance=Decimal("365000"), total_roi=Decimal("100"))
+        tx = Transaction.objects.create(user=u, transaction_type="credit", status="confirmed",
+                                        amount=Decimal("500"), description="Referral Reward")
+        # Last day of the month must count (DateTimeField vs date bug).
+        Transaction.objects.filter(pk=tx.pk).update(
+            date=timezone.make_aware(datetime.combine(date(2026, 3, 31), time(18, 0))))
+        r = calculate_finance_metrics("monthly", date(2026, 3, 15), save=False)
+        # 31 days at the recorded average (₦365,000) x 18%/365 = ₦5,580, not today's ₦1m balance.
+        self.assertEqual(r["float_gross_revenue"], Decimal("5580.00"))
+        self.assertEqual(r["roi_payable_to_users"], Decimal("3100.00"))
+        self.assertEqual(r["referral_reward_expense"], Decimal("500.00"))
+        self.assertEqual(r["total_expenses"], Decimal("3600.00"))
+        # Saving a snapshot ignores the breakdown-only keys.
+        calculate_finance_metrics("monthly", date(2026, 3, 15), save=True)

@@ -22,7 +22,7 @@ from .shareholder_models import Shareholder, ShareholderAccessLog, ShareholderRe
 
 ADDITIVE = ("abrupt_withdrawal_revenue", "float_gross_revenue", "roi_payable_to_users", "float_net_profit",
             "property_sales_revenue", "rent_commission_revenue", "payroll_expense", "ambassador_stipend_expense",
-            "operating_expenses", "total_revenue", "total_expenses", "net_profit")
+            "operating_expenses", "referral_reward_expense", "merch_delivery_expense", "total_revenue", "total_expenses", "net_profit")
 
 
 def is_shareholder(user):
@@ -73,6 +73,8 @@ def _pnl(period_type, anchor):
             "payroll": data["payroll_expense"],
             "ambassador_stipends": data["ambassador_stipend_expense"],
             "operating": data["operating_expenses"],
+            "referral_rewards": data["referral_reward_expense"],
+            "tshirt_delivery": data["merch_delivery_expense"],
             "total": data["total_expenses"],
         },
         "net_profit": data["net_profit"],
